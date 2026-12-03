@@ -1,5 +1,5 @@
 # 游戏平台 · Mihomo 规则集
-# v0.1.2 · 2026-12-04
+# v0.1.3 · 2026-12-04
 # behavior: classical
 # format: yaml
 #
@@ -97,6 +97,54 @@ payload:
   - DOMAIN,rtm.tnt-ea.com
   - DOMAIN,r5-pc-plb.stryder.respawn.com
   - DOMAIN-SUFFIX,r5prod.stryder.respawn.com
+
+  # Respawn 域名快照 2026-12-04
+  # https://crt.name/v1/search?apex=respawn.com
+  - DOMAIN,accounts.respawn.com
+  - DOMAIN,admin.respawn.com
+  - DOMAIN,autodiscover.respawn.com
+  - DOMAIN,ccollab.respawn.com
+  - DOMAIN,clan.respawn.com
+  - DOMAIN,confluence-sw-dev.respawn.com
+  - DOMAIN,confluence-test.respawn.com
+  - DOMAIN,confluence.respawn.com
+  - DOMAIN,cw-dev.r2dev.stryder.respawn.com
+  - DOMAIN,cw-dev.r5dev.stryder.respawn.com
+  - DOMAIN,cw-prod.r2prod.stryder.respawn.com
+  - DOMAIN,cw.r5dev.stryder.respawn.com
+  - DOMAIN,fastpatch-general.r5dev.stryder.respawn.com
+  - DOMAIN,fastpatch-rules.r5dev.stryder.respawn.com
+  - DOMAIN,grafana.r5dev.stryder.respawn.com
+  - DOMAIN,logviewer.r5dev.stryder.respawn.com
+  - DOMAIN,lyncdiscover.respawn.com
+  - DOMAIN,lyncdiscoverinternal.respawn.com
+  - DOMAIN,mikek.stryder.respawn.com
+  - DOMAIN,p2.r5dev.stryder.respawn.com
+  - DOMAIN,r2-pc-sub.stryder.respawn.com
+  - DOMAIN,r2-pc-sub1.stryder.respawn.com
+  - DOMAIN,r2-pc-sub3.stryder.respawn.com
+  - DOMAIN,r2-pc-sub5.stryder.respawn.com
+  - DOMAIN,r2-pc.stryder.respawn.com
+  - DOMAIN,r2-x1.stryder.respawn.com
+  - DOMAIN,r5-assets.stryder.respawn.com
+  - DOMAIN,r5-pc-dev.stryder.respawn.com
+  - DOMAIN,r5-pc-stats.stryder.respawn.com
+  - DOMAIN,r5-ps4-stats.stryder.respawn.com
+  - DOMAIN,r5-steam-dev.stryder.respawn.com
+  - DOMAIN,r5-steam.stryder.respawn.com
+  - DOMAIN,r5-x1-stats.stryder.respawn.com
+  - DOMAIN,r5dev.stryder.respawn.com
+  - DOMAIN,respawn.com
+  - DOMAIN,sab.r5dev.stryder.respawn.com
+  - DOMAIN,sip.respawn.com
+  - DOMAIN,stryder.respawn.com
+  - DOMAIN,sub.cw.r5dev.stryder.respawn.com
+  - DOMAIN,sub.p2.r5dev.stryder.respawn.com
+  - DOMAIN,sub.sab.r5dev.stryder.respawn.com
+  - DOMAIN,web.cw.r5dev.stryder.respawn.com
+  - DOMAIN,web.p2.r5dev.stryder.respawn.com
+  - DOMAIN,web.sab.r5dev.stryder.respawn.com
+  - DOMAIN,www.respawn.com
 
   # Battle.net 国际服、暴雪游戏和 Call of Duty
   - DOMAIN,battle.net
