@@ -85,16 +85,7 @@ payload:
   - DOMAIN-SUFFIX,fortnite.com
 
   # EA app、EA 账号和 Apex Legends 在线服务
-  - DOMAIN,accounts.ea.com
-  - DOMAIN,gateway.ea.com
-  - DOMAIN,myaccount.ea.com
-  - DOMAIN,signin.ea.com
-  - DOMAIN,www.ea.com
-  - DOMAIN,www.origin.com
-  - DOMAIN,api1.origin.com
-  - DOMAIN,desktop-config.juno.ea.com
-  - DOMAIN,friends.gs.ea.com
-  - DOMAIN,rtm.tnt-ea.com
+  - DOMAIN-SUFFIX,ea.com
 
   # Respawn 主域及子域
   # https://crt.name/v1/search?apex=respawn.com
