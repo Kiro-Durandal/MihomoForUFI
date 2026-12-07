@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-# Unified installer for Mihomo Beta 2.6-RC2.3.
+# Unified installer for Mihomo Beta 2.6-RC2.4.1.
 # - Fresh install without a subscription: commits the backend and template in
 #   a pending state. Applying a valid configuration starts Mihomo later.
 # - Fresh install with a complete configuration: validates, commits, starts,
@@ -11,7 +11,7 @@
 set -u
 
 D=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd) || exit 1
-VERSION=2.6-RC2.3
+VERSION=2.6-RC2.4.1
 BASE=/data/f50-mihomo
 BIN=$BASE/bin/mihomo
 CFG=$BASE/config/config.yaml
@@ -24,6 +24,7 @@ CONFIG_SOURCE=''
 SUBSCRIPTION_FILE=''
 START_AFTER=1
 ENABLE_BOOT=1
+UPDATE_CORE=0
 STAGE=''
 INSTALL_LOCK=/data/local/tmp/f50-mihomo-rc2-install.lock
 PENDING_MARKER=run/setup-pending
@@ -43,7 +44,8 @@ Fresh-install options:
   --no-boot                 Do not add the UFI-Tools boot-start entry
 
 Existing installations automatically use the transactional upgrade path and
-preserve the current configuration and runtime data.
+preserve the current configuration, runtime data and boot preference.
+  --update-core             Upgrade the core from a complete package
 Without --subscription-file or --config, the backend is installed without
 starting Mihomo. Complete setup from the front-end subscription dialog.
 EOF
@@ -53,6 +55,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --fresh) MODE=fresh ;;
     --upgrade) MODE=upgrade ;;
+    --update-core) UPDATE_CORE=1 ;;
     --subscription-file)
       [ "$#" -ge 2 ] || die '--subscription-file 缺少路径'
       SUBSCRIPTION_FILE=$2
@@ -121,24 +124,17 @@ if [ "$MODE" = upgrade ]; then
   is_complete_install || die '未检测到可升级的完整安装；请使用全新安装'
   [ -f "$D/install-upgrade.sh" ] || die '发布包缺少 install-upgrade.sh'
   say "检测到现有安装，进入 $VERSION 事务式升级。"
-  if [ -f "$BASE/$PENDING_MARKER" ]; then
-    sh "$D/install-upgrade.sh" --pending || exit $?
-    say '待配置后端已升级；请在前端填写订阅链接，现有配置仍未修改。'
-    exit 0
-  fi
-  if [ "$START_AFTER" -eq 1 ]; then
-    sh "$D/install-upgrade.sh"
-  else
-    sh "$D/install-upgrade.sh" --stage-only
-  fi
-  if [ "$ENABLE_BOOT" -eq 1 ]; then
-    sh "$BASE/scripts/ufi-backend.sh" boot-enable
-  fi
+  set --
+  if [ "$START_AFTER" -eq 0 ]; then set -- --stage-only; fi
+  if [ -f "$BASE/$PENDING_MARKER" ]; then set -- --pending; fi
+  if [ "$UPDATE_CORE" -eq 1 ]; then set -- "$@" --update-core; fi
+  sh "$D/install-upgrade.sh" "$@" || exit $?
   [ -z "$SUBSCRIPTION_FILE" ] || say 'INFO: 升级模式保留现有配置，未使用首次安装订阅文件。'
   exit 0
 fi
 
 [ "$MODE" = fresh ] || die "内部安装模式无效：$MODE"
+[ "$UPDATE_CORE" -eq 0 ] || die '全新安装请直接使用含内核的完整包'
 if [ -e "$BASE" ]; then
   die "$BASE 已存在但不是完整安装；为避免覆盖数据，请先人工检查该目录"
 fi
@@ -213,14 +209,12 @@ mkdir -p "$STAGE/bin" "$STAGE/config" "$STAGE/providers" "$STAGE/logs" "$STAGE/r
 NEW_CONFIG_NAME=MiConfig-$(date +%Y%m%d%H%M).yaml
 printf '%s' "$NEW_CONFIG_NAME" | grep -Eq '^MiConfig-[0-9]{12}\.yaml$' || die '无法生成配置安装时间'
 
-if command -v gzip >/dev/null 2>&1 && gzip -dc "$D/runtime/mihomo.gz" > "$STAGE/bin/mihomo"; then
-  :
-elif command -v toybox >/dev/null 2>&1 && toybox gzip -dc "$D/runtime/mihomo.gz" > "$STAGE/bin/mihomo"; then
-  :
-else
-  die '设备缺少可用的 gzip 解压器，或 Mihomo 压缩文件已损坏'
-fi
-chmod 700 "$STAGE/bin/mihomo" || die '设置 Mihomo 内核权限失败'
+# Load the package helper in a subshell because the installed paths in
+# env.sh refer to the final directory, not this staging tree.
+(
+  . "$D/scripts/env.sh"
+  unpack_mihomo "$D/runtime/mihomo.gz" "$STAGE/bin/mihomo"
+) || die '无法解压或设置内核权限'
 "$STAGE/bin/mihomo" -v >/dev/null 2>&1 || die 'Mihomo 内核无法在此设备运行'
 
 for NAME in env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh; do
@@ -269,7 +263,7 @@ if [ "$CONFIG_READY" -eq 0 ]; then
 fi
 
 if [ "$START_AFTER" -eq 1 ]; then
-  if ! OUTPUT=$(sh "$BASE/scripts/ufi-backend.sh" restart 2>&1); then
+  if ! OUTPUT=$(sh "$BASE/scripts/ufi-backend.sh" restart --validated-config 2>&1); then
     say "$OUTPUT" >&2
     sh "$BASE/scripts/stop.sh" >/dev/null 2>&1 || true
     FAILED=/data/f50-mihomo.failed.$STAMP

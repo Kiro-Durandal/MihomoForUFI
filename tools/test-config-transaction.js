@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
-const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'), 'utf8');
+const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'ufi-backend.sh'), 'utf8');
 const shellQuote = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -38,6 +38,8 @@ async function frontendTests() {
     assert.equal(sha256Bytes(new Uint8Array(bytes)), hash(bytes), `SHA-256 mismatch for ${bytes.length} bytes`);
   }
   const file = new Blob(['\ufeff# 国内 IPv6\r\ndns:\r\n  ipv6: true\r\n']);
+  const slice = Buffer.alloc(147, 3).subarray(7, 135);
+  assert.equal(sha256Bytes(slice), hash(slice), 'subarray offset must be respected');
   assert.equal(await configFileSha256(file), hash(Buffer.from(await file.arrayBuffer())));
   const rawConfig = 'dns:\r\n  nameserver:\r\n    - https://example.invalid/dns-query\r\n';
   const markers = new Set();
@@ -107,8 +109,8 @@ async function backendTests() {
   // Only health is mocked here. The actual dispatcher, file transaction,
   // checksum, backup and main-refresh HTTP status handling are executed.
   shim = shim.replace('ACTION="${1:-}"', `health_quiet() { [ -f "$BASE/live" ]; }
-  controller_reachable() { API_SECRET=123456; [ -f "$BASE/live" ]; }
-  wait_controller_healthy() {
+  controller_reachable() { API_URL=http://localhost:9099; API_SECRET=123456; [ -f "$BASE/live" ]; }
+  wait_healthy() {
     [ ! -f "$BASE/health-fail" ] || return 1
     [ ! -f "$BASE/tamper" ] || printf '# foreign writer\\n' >> "$CFG"
     return 0
@@ -116,6 +118,8 @@ async function backendTests() {
   ACTION="\${1:-}"`);
   const scriptHeader = `#!/bin/sh\nBASE=${shellQuote(p + '/backend')}\n`;
   write('backend.sh', shim);
+  const envSource = fs.readFileSync(path.join(root, 'scripts/env.sh'), 'utf8');
+  write('backend/scripts/env.sh', envSource.replace(/^BASE=.*$/m, "BASE='./backend'"));
   write('date', '#!/bin/sh\nprintf "202610032350\\n"\n');
   // The bundled Windows Git shell omits sha256sum. Use Node as its fixture
   // provider; Linux CI runs the real system sha256sum unchanged.
@@ -213,6 +217,9 @@ async function backendTests() {
     reset(); write('backend/live', '1'); result = apply(changed.replace('0.0.0.0:9099', '192.168.0.1:9191'));
     assert.equal(result.status, 0, result.stderr); assert.equal(parseKeyValue(result.stdout).apply_mode, 'restart');
     assert.match(calls(), /stop/); assert.doesNotMatch(calls(), /reload/);
+    reset(); write('backend/live', '1'); result = apply(changed.replace('dns:\r\n', 'dns:\r\n  fake-ip-range: 198.18.0.1/16\r\n'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(parseKeyValue(result.stdout).apply_mode, 'restart', 'a new IPv4 Fake-IP pool must recheck the UDP bypasses');
     reset(); write('backend/live', '1'); write('backend/no-reload', '1'); result = apply(changed);
     assert.equal(result.status, 0, result.stderr); assert.equal(parseKeyValue(result.stdout).apply_mode, 'restart');
 

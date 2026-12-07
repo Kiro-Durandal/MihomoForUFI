@@ -6,6 +6,7 @@ config/config.yaml
 config/MiConfig-*.yaml
 config/.MiConfig-*
 config/.current.*
+direct-ipv4.txt
 providers/
 backups/
 logs/
@@ -13,6 +14,7 @@ cache.db
 *.log
 
 runtime/mihomo
+runtime/mihomo-android-*.gz
 runtime/ui/
 runtime/providers/
 runtime/*.dat
@@ -30,6 +32,7 @@ f50-ipv6-*.txt
 dist/
 .release-work/
 .test-config-transaction-*/
+.test-forwarding-*/
 
 *private*
 *私人*

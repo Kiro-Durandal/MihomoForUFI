@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const src = fs.readFileSync(path.join(__dirname, '..', 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
 const section = (a, b) => src.slice(src.indexOf(a), src.indexOf(b, src.indexOf(a)));
 let dialog, calls = [], original = "external-controller: '0.0.0.0:9099'\nsecret: '123456'\ndns:\n  ipv6: true\n";
 const element = () => ({ value: '', textContent: '', disabled: false, readOnly: false,

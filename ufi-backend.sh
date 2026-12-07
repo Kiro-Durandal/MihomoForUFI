@@ -1,15 +1,13 @@
 #!/system/bin/sh
-# Mihomo UFI-Tools backend 2.6-rc2.3
+# Mihomo UFI-Tools backend 2.6-rc2.4.1
 # Fixed-action backend: no eval, no arbitrary shell execution.
 
 set -u
 
 BASE=/data/f50-mihomo
 SCRIPTS=$BASE/scripts
-BIN=$BASE/bin/mihomo
-CFG=$BASE/config/config.yaml
+. "$SCRIPTS/env.sh" || exit 1
 RUN_DIR=$BASE/run
-PIDFILE=$RUN_DIR/mihomo.pid
 BOOT_LOG=/data/local/tmp/f50_mihomo_boot.log
 BOOT_FILE=/sdcard/ufi_tools_boot.sh
 BOOT_MATCH=/data/f50-mihomo/scripts/boot-start.sh
@@ -17,50 +15,15 @@ BOOT_COMMAND='sh /data/f50-mihomo/scripts/boot-start.sh >/dev/null 2>&1 &'
 LOCK_DIR=$RUN_DIR/ufi-backend.lock
 CURL=/data/data/com.minikano.f50_sms/files/curl
 UPLOAD_ROOT=/data/data/com.minikano.f50_sms/files/uploads
-MIHOMO_LOG=$BASE/logs/mihomo.log
-MIHOMO_PREVIOUS_LOG=$BASE/logs/mihomo.log.previous
-PENDING_MARKER=$RUN_DIR/setup-pending
+MIHOMO_LOG=$LOG
+MIHOMO_PREVIOUS_LOG=$LOG.previous
 MAIN_REFRESH_PENDING=$RUN_DIR/main-refresh-pending
-MANGLE_CHAIN4=F50_MIHOMO
-DNS_CHAIN4=F50_MIHOMO_DNS
-MANGLE_CHAIN6=F50_MIHOMO6
-ROUTE_TABLE=2022
-RULE_PREF=9000
-MARK=0x40000000
-MARK_MASK=0x40000000
-
-mkdir -p "$RUN_DIR"
 
 say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*" >&2; exit 1; }
 
-read_first_line() {
-  [ -f "$1" ] || return 1
-  sed -n '1p' "$1" 2>/dev/null
-}
-
 pid_value() {
   read_first_line "$PIDFILE" 2>/dev/null || true
-}
-
-valid_pid() {
-  case "${1:-}" in
-    ''|*[!0-9]*) return 1 ;;
-  esac
-  [ "$1" -gt 1 ] 2>/dev/null
-}
-
-is_mihomo_pid() {
-  CHECK_PID=${1:-}
-  valid_pid "$CHECK_PID" || return 1
-  kill -0 "$CHECK_PID" 2>/dev/null || return 1
-  EXE=$(readlink "/proc/$CHECK_PID/exe" 2>/dev/null || true)
-  [ "$EXE" = "$BIN" ] && return 0
-  CMDLINE=$(tr '\000' ' ' < "/proc/$CHECK_PID/cmdline" 2>/dev/null || true)
-  case "$CMDLINE" in
-    "$BIN"|"$BIN "*) return 0 ;;
-  esac
-  return 1
 }
 
 is_running() {
@@ -73,6 +36,7 @@ release_lock() {
 }
 
 acquire_lock() {
+  [ -d "$RUN_DIR" ] || mkdir -p "$RUN_DIR" || die '无法创建后端运行目录'
   if mkdir "$LOCK_DIR" 2>/dev/null; then
     printf '%s\n' "$$" > "$LOCK_DIR/pid"
     trap release_lock EXIT
@@ -83,7 +47,8 @@ acquire_lock() {
   fi
 
   OLD_PID="$(read_first_line "$LOCK_DIR/pid" 2>/dev/null || true)"
-  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+  [ -n "$OLD_PID" ] || die '另一个 UFI 后端操作正在取得锁，请稍后再试'
+  if valid_pid "$OLD_PID" && kill -0 "$OLD_PID" 2>/dev/null; then
     die "另一个 UFI 后端操作正在运行（PID $OLD_PID）"
   fi
 
@@ -116,11 +81,6 @@ require_stop() {
   [ -x "$SCRIPTS/stop.sh" ] || die "未找到 stop.sh，无法安全清理代理规则"
 }
 
-file_size() {
-  [ -f "$1" ] || { printf '0\n'; return 0; }
-  wc -c < "$1" 2>/dev/null || printf '0\n'
-}
-
 check_upload_path() {
   PATH_IN="${1:-}"
   case "$PATH_IN" in
@@ -134,7 +94,7 @@ check_upload_path() {
   [ -f "$PATH_IN" ] || die "上传文件不存在"
   [ ! -L "$PATH_IN" ] || die "拒绝符号链接上传文件"
 
-  SIZE="$(wc -c < "$PATH_IN" 2>/dev/null || echo 0)"
+  SIZE=$(wc -c < "$PATH_IN" 2>/dev/null || echo 0)
   [ "$SIZE" -gt 0 ] || die "上传文件为空"
   [ "$SIZE" -le 3145728 ] || die "配置文件超过 3 MB"
 }
@@ -159,8 +119,8 @@ controller_address() {
   printf '%s\n' "$VALUE"
 }
 
-controller_port() {
-  VALUE=$(controller_address) || return 1
+port_from_address() {
+  VALUE=$1
   case "$VALUE" in
     *:*) PORT=${VALUE##*:} ;;
     *) return 1 ;;
@@ -173,10 +133,22 @@ controller_port() {
   printf '%s\n' "$PORT"
 }
 
+controller_info() {
+  ADDRESS=$(controller_address) || die '无法读取 external-controller'
+  PORT=$(port_from_address "$ADDRESS") || die '控制器端口无效'
+  say "controller_address=$ADDRESS"
+  say "controller_port=$PORT"
+}
+
+controller_port() {
+  ADDRESS=$(controller_address) || return 1
+  port_from_address "$ADDRESS"
+}
+
 controller_api_url() {
   ADDRESS=$(controller_address) || return 1
   HOST=${ADDRESS%:*}
-  PORT=$(controller_port) || return 1
+  PORT=$(port_from_address "$ADDRESS") || return 1
   case "$HOST" in
     0.0.0.0|'') HOST=127.0.0.1 ;;
     '[::]') HOST='[::1]' ;;
@@ -215,29 +187,56 @@ read_api_secret() {
 }
 
 ports_ready() {
-  SOCKETS=$(ss -lntu 2>/dev/null || true)
   CONTROLLER_PORT=$(controller_port) || return 1
-  printf '%s\n' "$SOCKETS" | grep '^tcp' | grep -q ':7894[[:space:]]' || return 1
-  printf '%s\n' "$SOCKETS" | grep '^udp' | grep -q ':7894[[:space:]]' || return 1
-  printf '%s\n' "$SOCKETS" | grep '^tcp' | grep -q ':1053[[:space:]]' || return 1
-  printf '%s\n' "$SOCKETS" | grep '^udp' | grep -q ':1053[[:space:]]' || return 1
-  printf '%s\n' "$SOCKETS" | grep '^tcp' | grep -q ":$CONTROLLER_PORT[[:space:]]" || return 1
+  listeners_ready "$CONTROLLER_PORT"
+}
+
+# Read each table once. Check both the chain contents and the PREROUTING
+# jumps for our interface/subnet, including both IPv4 DNS transports.
+firewall_table_ready() {
+  TABLE_RULES=$("$1" -t "$2" -S 2>/dev/null) || return 1
+  printf '%s\n' "$TABLE_RULES" | awk \
+    -v chain="$3" -v lan="$LAN_IF" -v subnet="$4" \
+    -v target="$5" -v port_option="$6" -v port="$7" -v mark="$MARK/$MARK_MASK" '
+      $1 == "-A" && ($2 == chain || $2 == "PREROUTING") {
+        proto=jump=iface=source=dport=listen=fwmark=destination=inverted=""
+        for (i=3; i<NF; i++) {
+          if ($i == "-p") proto=$(i+1)
+          if ($i == "-j") jump=$(i+1)
+          if ($i == "-i") iface=$(i+1)
+          if ($i == "-s") source=$(i+1)
+          if ($i == "-d") destination=$(i+1)
+          if ($i == "--dport") dport=$(i+1)
+          if ($i == port_option) listen=$(i+1)
+          if ($i == "--tproxy-mark") fwmark=$(i+1)
+          if ($i == "!") inverted=1
+        }
+        if (inverted) next
+        if ($2 == chain && destination == "" && jump == target && listen == port &&
+            (target != "TPROXY" || fwmark == mark)) installed[proto]=1
+        if ($2 == "PREROUTING" && jump == chain && iface == lan && source == subnet) {
+          if (target == "REDIRECT" && dport == 53) hooked[proto]=1
+          if (target == "TPROXY" && proto == "" && destination == "") hooked["all"]=1
+        }
+      }
+      END {
+        exit !(installed["tcp"] && installed["udp"] &&
+               (hooked["all"] || (hooked["tcp"] && hooked["udp"])))
+      }
+    '
 }
 
 rules4_ready() {
   ip rule show 2>/dev/null | grep "^$RULE_PREF:" | grep -q "fwmark $MARK/$MARK_MASK.*lookup $ROUTE_TABLE" || return 1
   ip route show table "$ROUTE_TABLE" 2>/dev/null | grep -Eq 'local (default|0\.0\.0\.0/0) dev lo' || return 1
-  iptables -t mangle -S "$MANGLE_CHAIN4" 2>/dev/null | grep -q -- '-p tcp -j TPROXY' || return 1
-  iptables -t mangle -S "$MANGLE_CHAIN4" 2>/dev/null | grep -q -- '-p udp -j TPROXY' || return 1
-  iptables -t nat -S "$DNS_CHAIN4" 2>/dev/null | grep -q -- '-p udp -j REDIRECT' || return 1
-  iptables -t nat -S "$DNS_CHAIN4" 2>/dev/null | grep -q -- '-p tcp -j REDIRECT' || return 1
+  firewall_table_ready iptables mangle "$MANGLE_CHAIN4" "$LAN_NET4" TPROXY --on-port "$TPROXY_PORT" || return 1
+  firewall_table_ready iptables nat "$DNS_CHAIN4" "$LAN_NET4" REDIRECT --to-ports "$DNS_PORT"
 }
 
 rules6_ready() {
   ip -6 rule show 2>/dev/null | grep "^$RULE_PREF:" | grep -q "fwmark $MARK/$MARK_MASK.*lookup $ROUTE_TABLE" || return 1
   ip -6 route show table "$ROUTE_TABLE" 2>/dev/null | grep -Eq 'local (default|::/0) dev lo' || return 1
-  ip6tables -t mangle -S "$MANGLE_CHAIN6" 2>/dev/null | grep -q -- '-p tcp -j TPROXY' || return 1
-  ip6tables -t mangle -S "$MANGLE_CHAIN6" 2>/dev/null | grep -q -- '-p udp -j TPROXY' || return 1
+  firewall_table_ready ip6tables mangle "$MANGLE_CHAIN6" '' TPROXY --on-port "$TPROXY_PORT"
 }
 
 health_quiet() {
@@ -249,17 +248,7 @@ health_quiet() {
 wait_healthy() {
   WAIT_TRY=0
   while [ "$WAIT_TRY" -lt 10 ]; do
-    health_quiet && return 0
-    WAIT_TRY=$((WAIT_TRY + 1))
-    [ "$WAIT_TRY" -lt 10 ] && sleep 1
-  done
-  return 1
-}
-
-wait_controller_healthy() {
-  WAIT_TRY=0
-  while [ "$WAIT_TRY" -lt 10 ]; do
-    if health_quiet && controller_reachable; then return 0; fi
+    if health_quiet && { [ "${1:-}" != '--controller' ] || controller_reachable; }; then return 0; fi
     WAIT_TRY=$((WAIT_TRY + 1))
     [ "$WAIT_TRY" -lt 10 ] && sleep 1
   done
@@ -294,11 +283,8 @@ status_action() {
   UI=0
   [ -f "$BASE/ui/index.html" ] && UI=1
 
-  BACKEND_VERSION=2.6-rc2.3
-  VERSION=''
-  if [ -x "$BIN" ]; then
-    VERSION="$($BIN -v 2>/dev/null | head -n 1 || true)"
-  fi
+  BACKEND_VERSION=2.6-rc2.4.1
+  VERSION=$(kernel_version) || VERSION=''
 
   IPV4=0
   rules4_ready && IPV4=1
@@ -306,8 +292,8 @@ status_action() {
   rules6_ready && IPV6=1
   LOG_BYTES=$(file_size "$MIHOMO_LOG")
   BOOT_LOG_BYTES=$(file_size "$BOOT_LOG")
-  CONTROLLER_PORT=$(controller_port 2>/dev/null || true)
   CONTROLLER_ADDRESS=$(controller_address 2>/dev/null || true)
+  CONTROLLER_PORT=$(port_from_address "$CONTROLLER_ADDRESS" 2>/dev/null || true)
   MAIN_PENDING=0
   [ -f "$MAIN_REFRESH_PENDING" ] && MAIN_PENDING=1
 
@@ -352,15 +338,27 @@ health_action() {
 stop_action() {
   acquire_lock
   require_stop
-  "$SCRIPTS/stop.sh"
+  "$SCRIPTS/stop.sh" || die '停止 Mihomo 失败'
   say 'OK: Mihomo 已停止'
 }
 
 restart_action() {
-  acquire_lock
+  if [ "${1:-}" = '--upgrade' ]; then
+    UPGRADE_PID=${2:-}
+    valid_pid "$UPGRADE_PID" && kill -0 "$UPGRADE_PID" 2>/dev/null &&
+      [ "$(read_first_line "$LOCK_DIR/pid")" = "$UPGRADE_PID" ] &&
+      [ "$(read_first_line "$RUN_DIR/install-v26.lock/pid")" = "$UPGRADE_PID" ] ||
+      die '升级进程未持有安装和后端锁'
+  else
+    acquire_lock
+  fi
   require_base
   require_configured
-  "$BIN" -t -d "$BASE" -f "$CFG" || die '当前配置校验失败，未停止现有服务'
+  case "${1:-}" in
+    '') "$BIN" -t -d "$BASE" -f "$CFG" || die '当前配置校验失败，未停止现有服务' ;;
+    --validated-config|--upgrade) ;;
+    *) die '重启选项无效' ;;
+  esac
   "$SCRIPTS/stop.sh" || die '停止 Mihomo 失败'
   "$SCRIPTS/start.sh" --validated-config || die 'Mihomo 启动失败'
   wait_healthy || die "重启后健康检查未通过"
@@ -420,7 +418,7 @@ main_url_field() {
   ' "$1"
 }
 
-# v1.19.31 ApplyConfig updates DNS/rules/providers but excludes the controller.
+# ApplyConfig updates DNS/rules/providers but excludes the controller.
 # These fields also affect our external firewall or listening sockets.
 reload_boundary() {
   awk '
@@ -428,7 +426,7 @@ reload_boundary() {
     /^dns:[[:space:]]*/ { dns=1; next }
     /^(external-controller[^:]*|secret|tproxy-port|ipv6|tun|interface-name|routing-mark):/ { block=1 }
     block { print; next }
-    dns && /^[[:space:]]+(listen|fake-ip-range6):/ { print }
+    dns && /^[[:space:]]+(listen|fake-ip-range|fake-ip-range6):/ { print }
   ' "$1"
 }
 
@@ -465,7 +463,6 @@ config_apply_action() {
   check_upload_path "$SOURCE"
 
   TEMP="$BASE/config/.MiConfig-upload.$$"
-  NEWCFG="$BASE/config/.MiConfig-new.$$"
   SAFETY="$BASE/config/.MiConfig-safety.$$"
   INDEX_TEMP="$BASE/config/.current.$$"
   RESTORE_TEMP="$BASE/config/.MiConfig-restore.$$"
@@ -476,7 +473,7 @@ config_apply_action() {
   CLEAN_SOURCE="$SOURCE"
 
   cleanup_apply() {
-    rm -f "$TEMP" "$NEWCFG" "$INDEX_TEMP" "$RESTORE_TEMP" "$CLEAN_SOURCE" 2>/dev/null || true
+    rm -f "$TEMP" "$INDEX_TEMP" "$RESTORE_TEMP" "$CLEAN_SOURCE" 2>/dev/null || true
     [ "$KEEP_SAFETY" -eq 1 ] || rm -f "$SAFETY" 2>/dev/null || true
   }
   trap 'cleanup_apply; release_lock' EXIT
@@ -503,19 +500,16 @@ config_apply_action() {
   MAIN_CACHE_BEFORE=0
   [ -s "$BASE/providers/main.yaml" ] && MAIN_CACHE_BEFORE=1
   HOT_RELOAD=0
-  if [ "$WAS_PENDING" -eq 0 ] && health_quiet && controller_reachable; then
-    if [ "$(reload_boundary "$CFG")" = "$(reload_boundary "$TEMP")" ]; then
-      RELOAD_URL=$(controller_api_url) || die '无法读取控制器地址'
-      RELOAD_SECRET=$API_SECRET
-      HOT_RELOAD=1
-    fi
+  if [ "$WAS_PENDING" -eq 0 ] && health_quiet &&
+    [ "$(reload_boundary "$CFG")" = "$(reload_boundary "$TEMP")" ] && controller_reachable; then
+    RELOAD_URL=$API_URL
+    RELOAD_SECRET=$API_SECRET
+    HOT_RELOAD=1
   fi
   if [ "$HOT_RELOAD" -eq 0 ]; then
     "$BIN" -t -d "$BASE" -f "$TEMP" || die "上传配置校验失败"
   fi
 
-  cp "$TEMP" "$NEWCFG" || die "准备新配置失败"
-  chmod 600 "$NEWCFG" 2>/dev/null || true
   cp "$CFG" "$SAFETY" || die '创建临时配置保护副本失败'
   chmod 600 "$SAFETY" 2>/dev/null || true
   NEW_NAME=MiConfig-$(date +%Y%m%d%H%M).yaml
@@ -526,10 +520,10 @@ config_apply_action() {
   if [ "$REFRESH_MAIN" -eq 1 ]; then touch "$MAIN_REFRESH_PENDING" || die '无法标记 main 订阅待刷新状态'; fi
   if [ "$HOT_RELOAD" -eq 0 ]; then "$SCRIPTS/stop.sh" || die '停止 Mihomo 失败'; fi
   PUBLISHED=0
-  if mv "$NEWCFG" "$NEW_PATH"; then
+  if mv "$TEMP" "$NEW_PATH"; then
     # Same-minute saves reuse the existing alias; replace only its target's
     # contents. This avoids redundant renames of links to the same file.
-    if [ "$(readlink "$CFG" 2>/dev/null || true)" = "$NEW_NAME" ]; then
+    if [ "$OLD_INDEX" = "$NEW_NAME" ]; then
       PUBLISHED=1
     elif ln -s "$NEW_NAME" "$INDEX_TEMP" && mv -f "$INDEX_TEMP" "$CFG"; then
       PUBLISHED=1
@@ -558,7 +552,7 @@ config_apply_action() {
       "$SCRIPTS/start.sh" --validated-config && STARTED=1
     fi
   fi
-  if [ "$STARTED" -eq 1 ]; then wait_controller_healthy && START_OK=1; fi
+  if [ "$STARTED" -eq 1 ]; then wait_healthy --controller && START_OK=1; fi
   if [ "$START_OK" -eq 1 ] && [ "$REFRESH_MAIN" -eq 1 ]; then
     if refresh_main_now; then
       rm -f "$MAIN_REFRESH_PENDING" || die 'main 已刷新，但无法清除待刷新状态'
@@ -588,8 +582,9 @@ config_apply_action() {
     say "OK: 配置已应用"
     say "config_sha256=$APPLIED_SHA"
     say "config_name=$NEW_NAME"
-    say "controller_address=$(controller_address)"
-    say "controller_port=$(controller_port)"
+    APPLIED_ADDRESS=$(controller_address) || APPLIED_ADDRESS=''
+    say "controller_address=$APPLIED_ADDRESS"
+    say "controller_port=$(port_from_address "$APPLIED_ADDRESS")"
     say 'running=1'
     say 'ipv4=1'
     say 'ipv6=1'
@@ -603,7 +598,6 @@ config_apply_action() {
     say "main_refreshed=$REFRESH_MAIN"
     say "main_cache_before=$MAIN_CACHE_BEFORE"
     # Keep one dated file and a stable alias, not a second config copy.
-    if [ "$OLD_CFG" != "$CFG" ] && [ "$OLD_CFG" != "$NEW_PATH" ]; then rm -f "$OLD_CFG" 2>/dev/null || true; fi
     for OBSOLETE in "$BASE/config"/MiConfig-*.yaml; do
       [ -f "$OBSOLETE" ] && [ ! -L "$OBSOLETE" ] || continue
       [ "$OBSOLETE" = "$NEW_PATH" ] && continue
@@ -631,7 +625,7 @@ config_apply_action() {
     rm -f "$MAIN_REFRESH_PENDING" 2>/dev/null || true
   fi
   if [ "$WAS_PENDING" -eq 0 ]; then
-    if [ "$HOT_RELOAD" -eq 1 ] && reload_core && wait_controller_healthy; then
+    if [ "$HOT_RELOAD" -eq 1 ] && reload_core && wait_healthy --controller; then
       :
     else
       "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true
@@ -717,8 +711,9 @@ shift || true
 case "$ACTION" in
   status) status_action ;;
   health) health_action ;;
+  controller-info) controller_info ;;
   stop) stop_action ;;
-  restart) restart_action ;;
+  restart) restart_action "$@" ;;
   boot-enable) boot_enable_action ;;
   boot-disable) boot_disable_action ;;
   config-read) config_read_action ;;

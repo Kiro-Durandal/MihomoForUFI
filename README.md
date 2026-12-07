@@ -1,6 +1,8 @@
-# Mihomo UFI-Tools 设备管理 Beta 2.6-RC2.3
+# Mihomo UFI-Tools 设备管理 Beta 2.6-RC2.4.1
 
-MiCatty 精简迭代版。基于 RC2.2.4 保留真实退出码和配置 SHA-256 校验，并按新的界面需求精简。面向满足条件的 Android arm64 UFI 设备，不再以 F50 命名界面、JS 或发布包。用户已于 2026-10-07 确认本迭代可用、目前未见错误并授权发布；此反馈不等同于所有设备、故障场景和性能基准均已验证。
+MiCatty 依赖与资源开销维护版本，适用于满足兼容条件的 Android arm64 UFI 设备。[GitHub 预发布](https://github.com/Kiro-Durandal/MihomoForUFI/releases/tag/v2.6-rc2.4.1)
+
+完整包使用 Mihomo v1.19.34。新版包含前序版本对 DoH 拨号积压、Fake-IP 热重载分配状态和 TLS 的修复。新模板固定 MetaCubeXD v1.278.1 静态发布资产。已有面板继续由设备的当前配置和本地 UI 目录管理。[Mihomo v1.19.34](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34) · [Mihomo v1.19.33](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.33) · [MetaCubeXD v1.278.1](https://github.com/MetaCubeX/metacubexd/releases/tag/v1.278.1)
 
 ## 保留与新增
 
@@ -8,7 +10,7 @@ MiCatty 精简迭代版。基于 RC2.2.4 保留真实退出码和配置 SHA-256 
 - 服务：刷新状态、健康检查、停止、重启（停止状态下点重启也能启动）、开机自启。
 - 配置：下载配置、上传并应用、页面内编辑、更换订阅。
 - 控制器：设置 IPv4/IPv6 IP 与端口，不修改 secret；修改后自动重启并核验。
-- MetaCubeXD 主页面折叠面板继续保留，可自行展开、刷新网页。
+- MetaCubeXD 主页面板展开时查询控制器，折叠时释放页面和连接。重新展开会重新装载页面。
 - 开机日志、Mihomo 日志和显式确认的彻底卸载继续保留。
 
 删除单独启动、手动配置校验、创建/管理回滚点、手动检查订阅、脱敏诊断、管理窗口内的新标签/展开面板/控制器检查/UI 更新入口及其专用后端动作。订阅保存后的自动拉取、节点数量反馈、内部健康核验和失败自动恢复不属于被删功能。
@@ -35,16 +37,30 @@ MiCatty 精简迭代版。基于 RC2.2.4 保留真实退出码和配置 SHA-256 
 
 普通 DNS、规则与订阅配置优先通过 Mihomo `/configs?force=true` 整份热加载：内核负责解析一次，不停进程，也不拆建已有防火墙。控制器/密钥、TProxy 端口、IPv6 开关、DNS 监听、IPv6 Fake-IP 范围、TUN 或路由边界变化时采用完整校验和重启。热加载 API 不存在时回退普通路径；解析、健康或订阅更新失败会报错并恢复。
 
-配置应用返回状态回执，前端复用它，不重复读取状态卡；订阅只额外查询一次节点数量，不重复做健康检查。删除分段计时与每秒进度计时器，只保留既有上传/应用总耗时反馈。
+配置应用把已校验的暂存文件直接移动到正式位置，前端复用应用回执。内核版本按可执行文件的元数据缓存，日志大小优先读文件元数据。新模板使用 `log-level: warning` 降低逐连接日志写盘。需要排查规则匹配时可临时用 `info`。
 
-已安装用户在线更新自动选择不含内核的 `*-upgrade.tar`，避免重新下载约 22 MB 完整包。全新安装仍需 `*-arm64.tar`。两种包都校验大小和 SHA-256；不以关闭 TLS/完整性检查换速度。直连失败后尝试本机代理，并保留总共三次直连机会。
+完整包包含 Mihomo 可执行文件，脚本包用于轻量更新。两种包均校验大小和 SHA-256。在线下载直连失败后可尝试本机代理，并保留总共三次直连机会。
+
+双栈防火墙优先按表批量加载，保留原有规则顺序和系统的其他链。固件缺少或拒绝 `iptables-restore` 时改为逐条安装。健康检查核对 TCP/UDP 目标、策略路由和热点 `PREROUTING` 挂钩，避免仅剩空挂钩或孤立规则链时显示正常。这些改动主要影响部署和状态读取耗时。
+
+## 游戏直连与硬件转发
+
+热点的 TProxy 连接由 Mihomo 在设备本地处理，即使命中 `DIRECT` 也由 Mihomo 发起出站连接。Android 热点硬件转发取决于固件、驱动和调制解调器的支持，BPF 热点卸载使用内核软件路径。[Android 硬件卸载文档](https://source.android.com/docs/core/data/tethering-offload) · [TProxy 内核文档](https://docs.kernel.org/networking/tproxy.html)
+
+对于已核实可直连的对局端点，可在设备的 `/data/f50-mihomo/config/direct-ipv4.txt` 写入实际公网 IPv4，每行一个，支持空行及 `#` 注释，最多 32 个。MiCatty 重启后，在 TProxy 前把这些地址的 UDP 交给 Android 原生转发，适用于所有连接该热点的客户端。IPv4 的 53 端口仍由现有 DNS 重定向处理。该文件默认不存在，清空文件并重启即可撤回。无效项、保留地址、Fake-IP 地址或无法识别的 DNS 配置会使整份列表被忽略。游戏使用 Fake-IP 时，须先让对应的、已核实的游戏域名返回真实 IP，目的 IP 才能命中列表。
+
+本包的 `rules/GamePlatform.yaml` 可在需要时作为 Mihomo `classical` 规则提供器，用于平台域名分流。对局若连接服务器 IP，需要按实际端点验证。全新安装模板将 `steamCN` 放在通用 Steam 规则之前，优先直连国内下载与连接管理器。
+
+把 `tools/check-forwarding.sh` 放到设备的下载目录，在 TTYD 执行 `sh /sdcard/Download/check-forwarding.sh`。脚本汇总硬件设置、HAL 状态、BPF 配置和双栈 TProxy 计数，并统计 IPv4 UDP 直连规则的命中数。游戏开始前和结束后各运行一次。`hal_started` 说明 HAL 已启动，`ipv4_direct_udp_packets` 增长说明有包命中 MiCatty 的直连规则。硬件转发量以设备厂商或 Android 的实际转发计数为准。
+
+做延迟对照时，用同一客户端、游戏区服和接入方式，分别记录空闲及上传有负载时的游戏 RTT、抖动和丢包。空闲时就慢，先对比直连和支持 UDP 的近区节点。主要在上传时抖动，先尝试降低上传占用，再用同样负载检查是否需要在实际瓶颈接口做队列管理。
 
 ## 安装与升级
 
-1. 从 [RC2.3 Release](https://github.com/Kiro-Durandal/MihomoForUFI/releases/tag/v2.6-rc2.3) 下载 `mihomo-ufi-device-manager-beta2.6-rc2.3.js`，在 UFI-Tools 中停用/删除旧 JS，导入新 JS 并刷新页面，避免新旧入口同时加载。
-2. 点击 MiCatty，使用“从 GitHub 安装”在线安装/升级。已有内核自动选用脚本升级包；升级不覆盖现有配置。也可本地选择同一 Release 的 `release-manifest.json` 和 `Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-upgrade.tar`；已有安装也接受完整 arm64 包。
-3. 全新安装：选择上述清单和 `Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-arm64.tar`。未填订阅先安装待配置后端，不启动代理；随后填链接或上传完整配置。
-4. 不要混用不同版本的清单与包。独立的 Mihomo 对应源码压缩包不属于安装输入。自己构建时，上述资产位于 dist 目录。
+1. 在 UFI-Tools 中停用旧 JS，导入发布页的 `mihomo-ufi-device-manager-beta2.6-rc2.4.1.js` 并刷新页面。
+2. 点击 MiCatty，选择从 GitHub 安装或使用本地包。使用本地包时，同时选择发布页的 `release-manifest.json` 和对应的安装包。
+3. 已安装设备保留“同时升级 Mihomo 内核”的勾选，使用 `*-arm64.tar` 完整包。仅升级管理脚本时取消勾选，使用 `*-upgrade.tar`。两种升级均沿用现有配置和开机自启设置。
+4. 全新安装使用 `*-arm64.tar` 完整包，安装后填写订阅或上传配置。
 
 ## 兼容边界与安全
 

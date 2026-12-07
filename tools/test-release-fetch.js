@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'), 'utf8');
+const source = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
 const start = source.indexOf('  const fetchReleaseManifest =');
 const end = source.indexOf('  const runReleaseInstaller =', start);
 assert.ok(start >= 0 && end > start, 'release manifest helper must be present');
@@ -11,7 +11,7 @@ assert.ok(start >= 0 && end > start, 'release manifest helper must be present');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.json'), 'utf8'));
 const validationStart = source.indexOf('  const validateReleaseManifest =');
 const validationEnd = source.indexOf('  const readManifestFile =', validationStart);
-const validation = new Function(`const PLUGIN_VERSION='2.6-RC2.3', RELEASE_TAG='v2.6-rc2.3', MAX_RELEASE_BYTES=128*1024*1024; ${source.slice(validationStart, validationEnd)}; return { validateReleaseManifest, selectInstallPackage };`)();
+const validation = new Function(`const PLUGIN_VERSION='2.6-RC2.4.1', RELEASE_TAG='v2.6-rc2.4.1', MAX_RELEASE_BYTES=128*1024*1024; ${source.slice(validationStart, validationEnd)}; return { validateReleaseManifest, selectInstallPackage };`)();
 const validated = validation.validateReleaseManifest(manifest);
 assert.equal(validation.selectInstallPackage(validated, false).package.name, manifest.package.name);
 assert.ok(manifest.upgrade_package, 'the manifest must offer a script-only upgrade');
@@ -25,9 +25,9 @@ let result = {
 let command = '';
 const fetchManifest = new Function(
   'runShellWithRoot', 'validateReleaseManifest', 'redactInstallOutput', 'shellQuote',
-  `const INSTALL_MANIFEST_URL = 'https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/v2.6-rc2.3/release-manifest.json';
+  `const INSTALL_MANIFEST_URL = 'https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/v2.6-rc2.4.1/release-manifest.json';
    const DEVICE_LOCAL_PROXY = 'http://127.0.0.1:7892';
-   const RELEASE_TAG = 'v2.6-rc2.3';
+   const RELEASE_TAG = 'v2.6-rc2.4.1';
    ${source.slice(start, end)};
    return fetchReleaseManifest;`,
 )(
@@ -51,7 +51,7 @@ const runReleaseInstaller = new Function(
   async (script, timeout) => {
     installCommands.push({ script, timeout });
     if (script.startsWith('mktemp ')) {
-      return { success: true, content: '/data/local/tmp/mi-mihomo-rc23-package.abc123\n' };
+      return { success: true, content: '/data/local/tmp/mi-mihomo-rc241-package.abc123\n' };
     }
     if (script.includes('--output ')) {
       const ok = downloadResults.shift();
@@ -87,8 +87,15 @@ const runReleaseInstaller = new Function(
   assert.equal(installCommands.length, 4, 'allocate, download, install, cleanup');
   assert.match(installCommands[1].script, /--noproxy '\*'/);
   assert.match(installCommands[2].script, /SHA-256 不匹配/);
+  assert.doesNotMatch(installCommands[2].script, /--update-core/);
   const verifyCommandLength = installCommands[2].script.length;
   assert.ok(installCommands.every(({ timeout }) => timeout <= 300000), 'each Root command must fit the UFI-Tools timeout range');
+
+  installCommands = [];
+  downloadResults = [true];
+  await runReleaseInstaller(manifest, null, undefined, true);
+  assert.match(installCommands[2].script, /install\.sh" --update-core\n/);
+  assert.ok(installCommands[2].script.length <= 2048, 'installer must fit older UFI Shell input limits');
 
   installCommands = [];
   downloadResults = [false, true];

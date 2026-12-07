@@ -5,22 +5,22 @@ repository are licensed under the MIT License in the repository root.
 
 Release packages also contain the following independent third-party program:
 
-## MetaCubeX/mihomo v1.19.31
+## MetaCubeX/mihomo v1.19.34
 
 - Project: https://github.com/MetaCubeX/mihomo
-- Release: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.31
+- Release: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34
 - License: GNU General Public License version 3 (`GPL-3.0-only`)
 - License text in the installer payload: `runtime/LICENSE.mihomo`
 - Provenance record: `runtime/MIHOMO-PROVENANCE.md`
 - Unmodified AArch64 executable SHA-256:
-  `dbd8af275219a097d66362d543b32f65ba0d4de9d96a49bf5e9abdcdad3af6f1`
+  `1369bebba2b7a6fe971fe6ece0cb5aa18c81e49c89dd8340f43e5e7583d3da36`
 - Original compressed asset SHA-256:
-  `de00bc53ed151636ca078c812a82a5315687d8d52164db230f1935b2a37904f6`
+  `48a71fc6a68e2909587176e0ab7185d8f2fac298fa96ccdacf30ea86ab2359b5`
 - Corresponding source archive release asset:
-  `mihomo-v1.19.31-source.tar.gz`
+  `mihomo-v1.19.34-source.tar.gz`
 - Corresponding source archive SHA-256:
-  `5a04aa9cf4520e06fa1c13d37b6aca49209479690722d485c40034ab17f8581f`
-- Upstream source tag: https://github.com/MetaCubeX/mihomo/tree/v1.19.31
+  `e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028`
+- Upstream source tag: https://github.com/MetaCubeX/mihomo/tree/v1.19.34
 
 The source archive is distributed beside, rather than inside, the installer
 archive so that it is easy to inspect and download independently.

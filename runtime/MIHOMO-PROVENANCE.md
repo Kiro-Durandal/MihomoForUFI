@@ -1,32 +1,29 @@
 # Mihomo runtime provenance
 
-The RC2 release payload is pinned to the following unmodified upstream binary.
-The upstream gzip is decompressed to `runtime/mihomo` for verification and
-recompressed as `runtime/mihomo.gz` inside the installer to reduce transfer
-size. Installation restores the same verified executable bytes.
+The installer carries the official gzip as `runtime/mihomo.gz` after verifying
+the compressed digest, ELF header and expanded executable digest.
 
 - Project: MetaCubeX/mihomo
-- Version/tag: `v1.19.31`
-- Release: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.31
-- Corresponding source: https://github.com/MetaCubeX/mihomo/tree/v1.19.31
-- Original asset: `mihomo-android-arm64-v8-v1.19.31.gz`
-- Original asset URL: https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-android-arm64-v8-v1.19.31.gz
-- Original asset bytes: `21808349`
-- Original asset SHA-256: `de00bc53ed151636ca078c812a82a5315687d8d52164db230f1935b2a37904f6`
-- Decompressed `runtime/mihomo` bytes: `63866712`
-- Decompressed `runtime/mihomo` SHA-256: `dbd8af275219a097d66362d543b32f65ba0d4de9d96a49bf5e9abdcdad3af6f1`
+- Version/tag: `v1.19.34`
+- Release: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34
+- Corresponding source: https://github.com/MetaCubeX/mihomo/tree/v1.19.34
+- Original asset: `mihomo-android-arm64-v8-v1.19.34.gz`
+- Original asset URL: https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-android-arm64-v8-v1.19.34.gz
+- Original asset bytes: `21755016`
+- Original asset SHA-256: `48a71fc6a68e2909587176e0ab7185d8f2fac298fa96ccdacf30ea86ab2359b5`
+- Decompressed executable bytes: `64007896`
+- Decompressed executable SHA-256: `1369bebba2b7a6fe971fe6ece0cb5aa18c81e49c89dd8340f43e5e7583d3da36`
 - Binary format: ELF64, little-endian, AArch64 (`e_machine=183`)
-- Embedded version marker: `v1.19.31`
-- Embedded Go marker: `go1.26.8`
-- Verified on: `2026-09-27`
+- Embedded version marker: `v1.19.34`
+- Embedded Go marker: `go1.26.11`
+- Verified on: `2026-12-07`
 
-The RC2 release also publishes the exact upstream tag archive as a separate
-companion asset rather than placing it inside the installer archive:
+The corresponding tag archive is a separate companion asset.
 
-- Source asset: `mihomo-v1.19.31-source.tar.gz`
-- Source asset bytes: `1263209`
-- Source asset SHA-256: `5a04aa9cf4520e06fa1c13d37b6aca49209479690722d485c40034ab17f8581f`
-- Archive root: `mihomo-1.19.31/`
+- Source asset: `mihomo-v1.19.34-source.tar.gz`
+- Source asset bytes: `1299232`
+- Source asset SHA-256: `e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028`
+- Archive root: `mihomo-1.19.34/`
 
 Mihomo is distributed under GNU GPL version 3. The upstream license text is
 included verbatim as `runtime/LICENSE.mihomo`. Keep the license and this

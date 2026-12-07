@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.MI_TEST_PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(__dirname, '..');
-const plugin = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'), 'utf8');
+const plugin = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
 const ufi = fs.readFileSync(process.env.MI_TEST_UFI_UTILS, 'utf8');
 const section = (start, end) => {
   const a = ufi.indexOf(start), b = ufi.indexOf(end, a);
@@ -48,7 +48,7 @@ const helpers = section('let modalTimer = null', 'const debounce =')
         const runShellWithRoot = async command => {
           window.__calls.push(command);
           const marker = command.match(/__MI_BACKEND_EXIT_\\d+_\\d+__/);
-          let output = 'installed=1\\nconfigured=1\\nbackend=2.6-rc2.3\\ncontroller_port=9099\\ncontroller_address=0.0.0.0:9099\\nrunning=1\\n';
+          let output = 'installed=1\\nconfigured=1\\nbackend=2.6-rc2.4.1\\ncontroller_port=9099\\ncontroller_address=0.0.0.0:9099\\nrunning=1\\n';
           if (command.includes("'config-read'")) output = window.__config;
           else if (command.includes("'config-apply'")) {
             window.__config = window.__uploaded;

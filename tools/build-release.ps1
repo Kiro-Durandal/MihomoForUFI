@@ -9,12 +9,12 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidatePattern('^v[A-Za-z0-9._-]+$')]
-    [string]$Tag = 'v2.6-rc2.3'
+    [string]$Tag = 'v2.6-rc2.4.1'
 )
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$rootName = 'Mihomo-UFI-Device-Manager-Beta2.6-RC2.3'
+$rootName = 'Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1'
 $assetName = "$rootName-arm64.tar"
 $upgradeAssetName = "$rootName-upgrade.tar"
 $dist = [IO.Path]::GetFullPath((Join-Path $sourceRoot 'dist'))
@@ -22,54 +22,76 @@ $work = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.release-work'))
 $payload = Join-Path $work $rootName
 $manifestUrl = "https://raw.githubusercontent.com/$Owner/$Repository/$Tag/release-manifest.json"
 $gitMetadataPrefix = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.git')) + [IO.Path]::DirectorySeparatorChar
+$testFixturePrefix = Join-Path $sourceRoot '.test-config-transaction-'
 
-if ($Tag -ne 'v2.6-rc2.3') {
-    throw 'This RC2.3 source only accepts the immutable tag v2.6-rc2.3.'
+if ($Tag -ne 'v2.6-rc2.4.1') {
+    throw 'This RC2.4.1 source only accepts the immutable tag v2.6-rc2.4.1.'
 }
 if ($Owner -cne 'Kiro-Durandal' -or $Repository -cne 'MihomoForUFI') {
-    throw 'This RC2 source is pinned to Kiro-Durandal/MihomoForUFI.'
+    throw 'This release source is pinned to Kiro-Durandal/MihomoForUFI.'
 }
 
 foreach ($target in @($dist, $work)) {
     if (-not $target.StartsWith($sourceRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Unsafe build path: $target"
     }
+    if ((Test-Path -LiteralPath $target) -and ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Build output must not be a link: $target"
+    }
 }
 
-$runtimePath = Join-Path $sourceRoot 'runtime\mihomo'
+$runtimeVersion = 'v1.19.34'
+$runtimeAssetName = "mihomo-android-arm64-v8-$runtimeVersion.gz"
+$runtimePath = Join-Path $sourceRoot "runtime/$runtimeAssetName"
 $runtimeLicensePath = Join-Path $sourceRoot 'runtime\LICENSE.mihomo'
 $runtimeProvenancePath = Join-Path $sourceRoot 'runtime\MIHOMO-PROVENANCE.md'
-$runtimeSourceArchivePath = Join-Path $sourceRoot 'runtime\mihomo-v1.19.31-source.tar.gz'
-$runtimeSourceAssetName = 'mihomo-v1.19.31-source.tar.gz'
-$expectedRuntimeBytes = 63866712
-$expectedRuntimeSha256 = 'dbd8af275219a097d66362d543b32f65ba0d4de9d96a49bf5e9abdcdad3af6f1'
+$runtimeSourceAssetName = "mihomo-$runtimeVersion-source.tar.gz"
+$runtimeSourceArchivePath = Join-Path $sourceRoot "runtime/$runtimeSourceAssetName"
+$expectedGzipBytes = 21755016
+$expectedGzipSha256 = '48a71fc6a68e2909587176e0ab7185d8f2fac298fa96ccdacf30ea86ab2359b5'
+$expectedRuntimeBytes = 64007896
+$expectedRuntimeSha256 = '1369bebba2b7a6fe971fe6ece0cb5aa18c81e49c89dd8340f43e5e7583d3da36'
 $expectedLicenseSha256 = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
-$expectedRuntimeSourceBytes = 1263209
-$expectedRuntimeSourceSha256 = '5a04aa9cf4520e06fa1c13d37b6aca49209479690722d485c40034ab17f8581f'
+$expectedRuntimeSourceBytes = 1299232
+$expectedRuntimeSourceSha256 = 'e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028'
 
-if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf)) {
-    throw 'runtime/mihomo is missing. Inject a verified arm64 binary before building.'
+function Assert-PinnedFile($file, $bytes, $sha256) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -ne $bytes -or
+        (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha256) {
+        throw "Missing or invalid pinned upstream asset: $file"
+    }
 }
-if ((Get-Item -LiteralPath $runtimePath).Length -ne $expectedRuntimeBytes) {
-    throw 'runtime/mihomo byte size does not match the pinned v1.19.31 binary.'
-}
-if ((Get-FileHash -LiteralPath $runtimePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedRuntimeSha256) {
-    throw 'runtime/mihomo SHA-256 does not match the pinned v1.19.31 binary.'
-}
-$runtimeHeader = [byte[]]::new(20)
+Assert-PinnedFile $runtimePath $expectedGzipBytes $expectedGzipSha256
+Assert-PinnedFile $runtimeSourceArchivePath $expectedRuntimeSourceBytes $expectedRuntimeSourceSha256
+
+# Stream the official gzip once to verify its ELF and expanded hash. Its
+# compressed bytes can then go straight into the installer.
 $runtimeStream = [IO.File]::OpenRead($runtimePath)
+$decompressor = [IO.Compression.GZipStream]::new($runtimeStream, [IO.Compression.CompressionMode]::Decompress)
+$runtimeHeader = [byte[]]::new(20)
+$buffer = [byte[]]::new(131072)
+$hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
 try {
-    if ($runtimeStream.Read($runtimeHeader, 0, $runtimeHeader.Length) -ne $runtimeHeader.Length) {
-        throw 'runtime/mihomo is too short to contain a valid ELF header.'
+    $decompressor.ReadExactly($runtimeHeader)
+    $hasher.AppendData($runtimeHeader)
+    $total = $runtimeHeader.Length
+    while (($length = $decompressor.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $total += $length
+        if ($total -gt $expectedRuntimeBytes) { throw 'Runtime exceeds its expected expanded size.' }
+        $hasher.AppendData($buffer, 0, $length)
+    }
+    $unpackedHash = [Convert]::ToHexString($hasher.GetHashAndReset()).ToLowerInvariant()
+    if ($total -ne $expectedRuntimeBytes -or $unpackedHash -ne $expectedRuntimeSha256 -or
+        $runtimeHeader[0] -ne 0x7f -or $runtimeHeader[1] -ne 0x45 -or
+        $runtimeHeader[2] -ne 0x4c -or $runtimeHeader[3] -ne 0x46 -or
+        $runtimeHeader[4] -ne 2 -or $runtimeHeader[5] -ne 1 -or
+        [BitConverter]::ToUInt16($runtimeHeader, 18) -ne 183) {
+        throw 'Expanded runtime does not match the pinned Android ELF64 AArch64 binary.'
     }
 } finally {
+    $hasher.Dispose()
+    $decompressor.Dispose()
     $runtimeStream.Dispose()
-}
-$runtimeMachine = [BitConverter]::ToUInt16($runtimeHeader, 18)
-if ($runtimeHeader[0] -ne 0x7f -or $runtimeHeader[1] -ne 0x45 -or
-    $runtimeHeader[2] -ne 0x4c -or $runtimeHeader[3] -ne 0x46 -or
-    $runtimeHeader[4] -ne 2 -or $runtimeHeader[5] -ne 1 -or $runtimeMachine -ne 183) {
-    throw 'runtime/mihomo is not a little-endian ELF64 AArch64 executable.'
 }
 if (-not (Test-Path -LiteralPath $runtimeLicensePath -PathType Leaf) -or
     (Get-FileHash -LiteralPath $runtimeLicensePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedLicenseSha256) {
@@ -78,23 +100,14 @@ if (-not (Test-Path -LiteralPath $runtimeLicensePath -PathType Leaf) -or
 if (-not (Test-Path -LiteralPath $runtimeProvenancePath -PathType Leaf)) {
     throw 'runtime/MIHOMO-PROVENANCE.md is missing.'
 }
-if (-not (Test-Path -LiteralPath $runtimeSourceArchivePath -PathType Leaf)) {
-    throw 'The pinned Mihomo corresponding-source archive is missing.'
-}
-if ((Get-Item -LiteralPath $runtimeSourceArchivePath).Length -ne $expectedRuntimeSourceBytes) {
-    throw 'The Mihomo corresponding-source archive byte size does not match v1.19.31.'
-}
-if ((Get-FileHash -LiteralPath $runtimeSourceArchivePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedRuntimeSourceSha256) {
-    throw 'The Mihomo corresponding-source archive SHA-256 does not match v1.19.31.'
-}
 $runtimeSourceEntries = @(& tar -tzf $runtimeSourceArchivePath)
 if ($LASTEXITCODE -ne 0) {
     throw 'The Mihomo corresponding-source archive cannot be listed by tar.'
 }
 foreach ($requiredEntry in @(
-    'mihomo-1.19.31/LICENSE',
-    'mihomo-1.19.31/go.mod',
-    'mihomo-1.19.31/main.go'
+    "mihomo-$($runtimeVersion.TrimStart('v'))/LICENSE",
+    "mihomo-$($runtimeVersion.TrimStart('v'))/go.mod",
+    "mihomo-$($runtimeVersion.TrimStart('v'))/main.go"
 )) {
     if ($runtimeSourceEntries -cnotcontains $requiredEntry) {
         throw "The Mihomo corresponding-source archive is missing $requiredEntry."
@@ -133,7 +146,7 @@ if ($templateText -match '(?mi)^\s+(?:server|server-port|uuid|password|private-k
     throw 'config.template.yaml contains a node address or credential field.'
 }
 
-$jsPath = Join-Path $sourceRoot 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'
+$jsPath = Join-Path $sourceRoot 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'
 $jsText = Get-Content -LiteralPath $jsPath -Raw
 if ($jsText.Contains('__GITHUB_RAW_RELEASE_MANIFEST_URL__')) {
     $jsText = $jsText.Replace('__GITHUB_RAW_RELEASE_MANIFEST_URL__', $manifestUrl)
@@ -145,7 +158,9 @@ $scanFiles = Get-ChildItem -LiteralPath $sourceRoot -Recurse -Force -File |
     Where-Object {
         $_.FullName -notlike "$dist*" -and
         $_.FullName -notlike "$work*" -and
+        -not $_.FullName.StartsWith($testFixturePrefix, [StringComparison]::OrdinalIgnoreCase) -and
         -not $_.FullName.StartsWith($gitMetadataPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+        $_.Name -ne 'direct-ipv4.txt' -and
         $_.Name -ne 'mihomo'
     }
 $forbidden = @(
@@ -183,53 +198,22 @@ $payloadItems = @(
     'install.sh',
     'install-upgrade.sh',
     'ufi-backend.sh',
-    'mihomo-ufi-device-manager-beta2.6-rc2.3.js',
-    'config',
-    'runtime',
-    'scripts'
+    'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js',
+    'scripts',
+    'config/config.template.yaml',
+    'rules/GamePlatform.yaml',
+    'runtime/LICENSE.mihomo',
+    'runtime/MIHOMO-PROVENANCE.md',
+    'runtime/README.md',
+    'tools/check-forwarding.sh'
 )
 foreach ($item in $payloadItems) {
-    Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $payload -Recurse
+    $target = Join-Path $payload $item
+    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $target -Recurse
 }
-$payloadSourceArchivePath = Join-Path $payload 'runtime\mihomo-v1.19.31-source.tar.gz'
-if (Test-Path -LiteralPath $payloadSourceArchivePath -PathType Leaf) {
-    Remove-Item -LiteralPath $payloadSourceArchivePath -Force
-}
-$payloadBinaryPath = Join-Path $payload 'runtime\mihomo'
 $payloadGzipPath = Join-Path $payload 'runtime\mihomo.gz'
-$inputStream = [IO.File]::OpenRead($payloadBinaryPath)
-$outputStream = [IO.File]::Create($payloadGzipPath)
-try {
-    $compressor = [IO.Compression.GZipStream]::new($outputStream, [IO.Compression.CompressionLevel]::Optimal, $true)
-    try {
-        $inputStream.CopyTo($compressor)
-    } finally {
-        $compressor.Dispose()
-    }
-} finally {
-    $inputStream.Dispose()
-    $outputStream.Dispose()
-}
-$compressedStream = [IO.File]::OpenRead($payloadGzipPath)
-try {
-    $decompressor = [IO.Compression.GZipStream]::new($compressedStream, [IO.Compression.CompressionMode]::Decompress)
-    try {
-        $hasher = [Security.Cryptography.SHA256]::Create()
-        try {
-            $unpackedHash = [Convert]::ToHexString($hasher.ComputeHash($decompressor)).ToLowerInvariant()
-        } finally {
-            $hasher.Dispose()
-        }
-    } finally {
-        $decompressor.Dispose()
-    }
-} finally {
-    $compressedStream.Dispose()
-}
-if ($unpackedHash -ne $expectedRuntimeSha256) {
-    throw 'The packaged gzip does not restore the pinned Mihomo binary.'
-}
-Remove-Item -LiteralPath $payloadBinaryPath -Force
+Copy-Item -LiteralPath $runtimePath -Destination $payloadGzipPath
 
 $hashLines = Get-ChildItem -LiteralPath $payload -Recurse -File |
     Where-Object Name -ne 'SHA256SUMS.txt' |
@@ -257,8 +241,10 @@ $assetUrl = "https://github.com/$Owner/$Repository/releases/download/$Tag/$asset
 $upgradeParent = Join-Path $work 'upgrade'
 $upgradePayload = Join-Path $upgradeParent $rootName
 New-Item -ItemType Directory -Path $upgradePayload -Force | Out-Null
-foreach ($item in ($payloadItems | Where-Object { $_ -ne 'runtime' })) {
-    Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $upgradePayload -Recurse
+foreach ($item in ($payloadItems | Where-Object { -not $_.StartsWith('runtime/') })) {
+    $target = Join-Path $upgradePayload $item
+    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $target -Recurse
 }
 $upgradeHashLines = Get-ChildItem -LiteralPath $upgradePayload -Recurse -File |
     Sort-Object FullName | ForEach-Object {
@@ -280,7 +266,7 @@ Copy-Item -LiteralPath $runtimeSourceArchivePath -Destination $runtimeSourceAsse
 $runtimeSourceUrl = "https://github.com/$Owner/$Repository/releases/download/$Tag/$runtimeSourceAssetName"
 $manifest = [ordered]@{
     schema = 1
-    version = '2.6-RC2.3'
+    version = '2.6-RC2.4.1'
     published = $true
     package = [ordered]@{
         name = $assetName
@@ -298,11 +284,11 @@ $manifest = [ordered]@{
     }
     third_party_source = [ordered]@{
         component = 'MetaCubeX/mihomo'
-        version = 'v1.19.31'
+        version = $runtimeVersion
         license = 'GPL-3.0-only'
         name = $runtimeSourceAssetName
         url = $runtimeSourceUrl
-        upstream = 'https://github.com/MetaCubeX/mihomo/tree/v1.19.31'
+        upstream = "https://github.com/MetaCubeX/mihomo/tree/$runtimeVersion"
         sha256 = $expectedRuntimeSourceSha256
         bytes = $expectedRuntimeSourceBytes
     }
@@ -334,8 +320,10 @@ $sourceHashLines = Get-ChildItem -LiteralPath $sourceRoot -Recurse -Force -File 
         $_.FullName -ne $sourceChecksumPath -and
         $_.FullName -ne $runtimePath -and
         $_.FullName -ne $runtimeSourceArchivePath -and
+        $_.Name -ne 'direct-ipv4.txt' -and
         $_.FullName -notlike "$dist*" -and
         $_.FullName -notlike "$work*" -and
+        -not $_.FullName.StartsWith($testFixturePrefix, [StringComparison]::OrdinalIgnoreCase) -and
         -not $_.FullName.StartsWith($gitMetadataPrefix, [StringComparison]::OrdinalIgnoreCase)
     } |
     Sort-Object FullName |

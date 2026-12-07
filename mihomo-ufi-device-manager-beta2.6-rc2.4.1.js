@@ -1,18 +1,18 @@
 //<script>
-// Mihomo UFI-Tools Device Manager Beta 2.6-RC2.3
+// Mihomo UFI-Tools Device Manager Beta 2.6-RC2.4.1
 // Official-style manager button + persistent collapsible MetaCubeXD dock.
-// No shell calls on page load, no polling. The dock only loads MetaCubeXD when expanded.
+// No shell calls on page load. The dock releases MetaCubeXD when folded.
 // All write operations are delegated to a fixed-action backend with a global lock.
 (async () => {
   'use strict';
 
-  const PLUGIN_VERSION = '2.6-RC2.3';
-  const BACKEND_VERSION = '2.6-rc2.3';
-  const RELEASE_TAG = 'v2.6-rc2.3';
+  const PLUGIN_VERSION = '2.6-RC2.4.1';
+  const BACKEND_VERSION = '2.6-rc2.4.1';
+  const RELEASE_TAG = 'v2.6-rc2.4.1';
   const BACKEND = '/data/f50-mihomo/scripts/ufi-backend.sh';
   // The GitHub installer requires this repository to be public and the tag to
   // be immutable. The local-package installer remains available without GitHub.
-  const INSTALL_MANIFEST_URL = 'https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/v2.6-rc2.3/release-manifest.json';
+  const INSTALL_MANIFEST_URL = 'https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/v2.6-rc2.4.1/release-manifest.json';
   const DEVICE_LOCAL_PROXY = 'http://127.0.0.1:7892';
   const MAX_RELEASE_BYTES = 128 * 1024 * 1024;
   const MODAL_NAME = 'mi_mihomo_manager_v26';
@@ -20,8 +20,6 @@
   const BUTTON_LABEL = 'MiCatty';
   const UPLOAD_ROOT = '/data/data/com.minikano.f50_sms/files/';
   const XD_DOCK_ID = 'mi_mihomo_xd_dock_v26';
-  const XD_DOCK_STATE_KEY = 'mi_mihomo_xd_dock_open';
-  const XD_CONTROLLER_PORT_KEY = 'mi_mihomo_controller_port';
 
   const existingButton = document.getElementById(BUTTON_ID);
   if (existingButton) {
@@ -29,7 +27,23 @@
     return;
   }
 
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const findActionsContainer = () => {
+    const existing = document.querySelector('.actions-buttons');
+    if (existing) return existing;
+    return new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        const container = document.querySelector('.actions-buttons');
+        if (container) finish(container);
+      });
+      const finish = (container) => {
+        clearTimeout(timer);
+        observer.disconnect();
+        resolve(container);
+      };
+      const timer = setTimeout(() => finish(null), 20000);
+      observer.observe(document, { childList: true, subtree: true });
+    });
+  };
 
   const escapeHtml = (value = '') =>
     String(value)
@@ -180,7 +194,7 @@
 
   const fetchReleaseManifest = async () => {
     if (!/^https:\/\//.test(INSTALL_MANIFEST_URL) || INSTALL_MANIFEST_URL.includes('__')) {
-      throw new Error('RC2.3 尚未填写 GitHub 发布清单地址；请先完成发布配置，或使用本地完整包');
+      throw new Error('RC2.4.1 尚未填写 GitHub 发布清单地址；请先完成发布配置，或使用本地完整包');
     }
     const source = new URL(INSTALL_MANIFEST_URL);
     if (source.hostname !== 'raw.githubusercontent.com' || !source.pathname.includes(`/${RELEASE_TAG}/`)) {
@@ -193,7 +207,7 @@
 exec 2>&1
 CURL=/data/data/com.minikano.f50_sms/files/curl
 [ -x "$CURL" ] || { echo 'ERROR: 设备缺少 UFI-Tools curl' >&2; exit 1; }
-MANIFEST=$(mktemp /data/local/tmp/mi-mihomo-rc23-manifest.XXXXXX) || exit 1
+MANIFEST=$(mktemp /data/local/tmp/mi-mihomo-rc241-manifest.XXXXXX) || exit 1
 trap 'rm -f "$MANIFEST"' EXIT
 DOWNLOADED=0
 ATTEMPT=1
@@ -252,7 +266,7 @@ printf '\n__MI_MANIFEST_END__\n'
     return manifest;
   };
 
-  const runReleaseInstaller = async (manifest, packageFile = null, onProgress = () => {}) => {
+  const runReleaseInstaller = async (manifest, packageFile = null, onProgress = () => {}, updateCore = false) => {
     if (packageFile) {
       if (packageFile.name !== manifest.package.name) throw new Error('发布包文件名与清单不一致');
       if (packageFile.size !== manifest.package.bytes) throw new Error('发布包大小与清单不一致');
@@ -266,9 +280,9 @@ printf '\n__MI_MANIFEST_END__\n'
         packagePath = await uploadFileToUfi(packageFile);
       } else {
         const allocated = await runShellWithRoot(
-          'mktemp /data/local/tmp/mi-mihomo-rc23-package.XXXXXX', 15000,
+          'mktemp /data/local/tmp/mi-mihomo-rc241-package.XXXXXX', 15000,
         );
-        const pathMatch = String(allocated?.content || '').match(/(?:^|\n)(\/data\/local\/tmp\/mi-mihomo-rc23-package\.[A-Za-z0-9._-]+)(?:\r?\n|$)/);
+        const pathMatch = String(allocated?.content || '').match(/(?:^|\n)(\/data\/local\/tmp\/mi-mihomo-rc241-package\.[A-Za-z0-9._-]+)(?:\r?\n|$)/);
         if (!allocated?.success || !pathMatch) {
           throw new Error(`设备无法创建临时下载文件：${redactInstallOutput(allocated?.content || '无输出')}`);
         }
@@ -314,7 +328,7 @@ printf '\n__MI_MANIFEST_END__\n'
       const command = String.raw`
 exec 2>&1
 PACKAGE=${shellQuote(packagePath)}
-STAGE=/data/local/tmp/mi-mihomo-rc23-install-$$
+STAGE=/data/local/tmp/mi-mihomo-rc241-install-$$
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -323,7 +337,8 @@ trap 'exit 143' TERM
 EXPECTED=${shellQuote(manifest.package.sha256)}
 EXPECTED_BYTES=${manifest.package.bytes}
 ROOT_DIR=${shellQuote(manifest.package.root_dir)}
-[ "$(wc -c < "$PACKAGE" 2>/dev/null)" = "$EXPECTED_BYTES" ] || { echo 'ERROR: 发布包字节数与清单不一致' >&2; exit 1; }
+B=$(stat -c %s "$PACKAGE" 2>/dev/null || wc -c < "$PACKAGE")
+[ "$B" = "$EXPECTED_BYTES" ] || { echo 'ERROR: 发布包字节数与清单不一致'; exit 1; }
 mkdir "$STAGE" || exit 1
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL=$(sha256sum "$PACKAGE" | awk '{print $1}')
@@ -334,13 +349,11 @@ else
   exit 1
 fi
 [ "$ACTUAL" = "$EXPECTED" ] || { echo 'ERROR: 发布包 SHA-256 不匹配' >&2; exit 1; }
-if command -v tar >/dev/null 2>&1; then
-  CONTENTS=$(tar -tf "$PACKAGE") || exit 1
-  DETAILS=$(tar -tvf "$PACKAGE") || exit 1
-else
-  CONTENTS=$(toybox tar -tf "$PACKAGE") || exit 1
-  DETAILS=$(toybox tar -tvf "$PACKAGE") || exit 1
-fi
+archive() {
+  if command -v tar >/dev/null 2>&1; then tar "$@"; else toybox tar "$@"; fi
+}
+CONTENTS=$(archive -tf "$PACKAGE") || exit 1
+DETAILS=$(archive -tvf "$PACKAGE") || exit 1
 printf '%s\n' "$CONTENTS" | awk -v root="$ROOT_DIR" '
   {
     path=$0
@@ -353,15 +366,11 @@ printf '%s\n' "$DETAILS" | awk '$1 ~ /^[lh]/ { bad=1 } END { exit bad ? 1 : 0 }'
   echo 'ERROR: 发布包不允许包含符号链接或硬链接' >&2
   exit 1
 }
-if command -v tar >/dev/null 2>&1; then
-  tar -xf "$PACKAGE" -C "$STAGE" || exit 1
-else
-  toybox tar -xf "$PACKAGE" -C "$STAGE" || exit 1
-fi
+archive -xf "$PACKAGE" -C "$STAGE" || exit 1
 [ -z "$(find "$STAGE" -type l -print -quit 2>/dev/null)" ] || { echo 'ERROR: 解包结果包含符号链接' >&2; exit 1; }
 [ -f "$STAGE/$ROOT_DIR/install.sh" ] || { echo 'ERROR: 发布包缺少 install.sh' >&2; exit 1; }
-printf 'RC2.3 发布包已校验并解包；开始执行 install.sh\n'
-sh "$STAGE/$ROOT_DIR/install.sh"
+printf 'RC2.4.1 发布包已校验并解包；开始执行 install.sh\n'
+sh "$STAGE/$ROOT_DIR/install.sh" ${updateCore ? '--update-core' : ''}
 INSTALL_EXIT=$?
 printf '\n__MI_RC2_INSTALL_EXIT__=%s\n' "$INSTALL_EXIT"
 exit "$INSTALL_EXIT"
@@ -372,7 +381,7 @@ exit "$INSTALL_EXIT"
       const installOutput = rawOutput.replace(/(?:^|\n)__MI_RC2_INSTALL_EXIT__=\d+(?:\r?\n|$)/, '\n').trim();
       if (!result?.success || !exitMatch || exitMatch[1] !== '0') {
         const exitDetail = exitMatch ? `退出码 ${exitMatch[1]}` : '未到达安装完成标记';
-        throw new Error(`RC2.3 安装未完成（${exitDetail}）。\n${installOutput || '设备未返回安装输出'}`);
+        throw new Error(`RC2.4.1 安装未完成（${exitDetail}）。\n${installOutput || '设备未返回安装输出'}`);
       }
       const installSeconds = ((Date.now() - installStarted) / 1000).toFixed(1);
       return `${installOutput}\n耗时：发布包传输 ${transferSeconds} 秒；校验与安装 ${installSeconds} 秒。`;
@@ -385,7 +394,7 @@ exit "$INSTALL_EXIT"
   };
 
   const ACTIONS = new Set([
-    'status', 'health', 'stop', 'restart',
+    'status', 'health', 'controller-info', 'stop', 'restart',
     'boot-enable', 'boot-disable',
     'config-read', 'config-apply',
     'boot-log', 'mihomo-log',
@@ -420,30 +429,28 @@ exit "$INSTALL_EXIT"
   let controllerPort = null;
   let controllerAddress = '';
   let xdDock = null;
-  try {
-    const cachedPort = Number(localStorage.getItem(XD_CONTROLLER_PORT_KEY));
-    if (Number.isInteger(cachedPort) && cachedPort >= 1 && cachedPort <= 65535) {
-      controllerPort = cachedPort;
-    }
-  } catch (_) {}
-
-  const updateControllerPortFromStatus = (status) => {
+  const updateControllerPortFromStatus = (status, updateFrame = true) => {
     const data = typeof status === 'string' ? parseKeyValue(status) : (status || {});
     const port = Number(data.controller_port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
     const changed = controllerPort !== port || Boolean(data.controller_address && controllerAddress !== data.controller_address);
     controllerPort = port;
     if (data.controller_address) controllerAddress = String(data.controller_address);
-    try { localStorage.setItem(XD_CONTROLLER_PORT_KEY, String(port)); } catch (_) {}
-    if (changed && xdDock?.open) {
+    if (changed && updateFrame && xdDock?.open) {
       xdDock.frame.src = getXdUrl(true);
     }
     return true;
   };
 
   const refreshControllerPort = async () => {
-    const output = await runBackend('status', [], 25000);
-    if (!updateControllerPortFromStatus(output)) {
+    let output;
+    try { output = await runBackend('controller-info', [], 15000); }
+    catch (error) {
+      // Older backends can still serve the dock during migration.
+      if (!String(error.message).includes('不支持的动作')) throw error;
+      output = await runBackend('status', [], 25000);
+    }
+    if (!updateControllerPortFromStatus(output, false)) {
       throw new Error('无法从现有 config.yaml 读取 external-controller TCP 端口');
     }
     return output;
@@ -492,22 +499,29 @@ exit "$INSTALL_EXIT"
       0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ]);
     const state = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
-    const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
-    padded.set(bytes);
-    padded[bytes.length] = 0x80;
-    const view = new DataView(padded.buffer);
-    view.setUint32(padded.length - 8, Math.floor(bytes.length / 0x20000000));
-    view.setUint32(padded.length - 4, (bytes.length * 8) >>> 0);
+    const fullLength = bytes.length - bytes.length % 64;
+    const input = new DataView(bytes.buffer, bytes.byteOffset, fullLength);
+    const remaining = bytes.length - fullLength;
+    // Padding needs at most two blocks. Read the other blocks in place.
+    const tail = new Uint8Array(remaining < 56 ? 64 : 128);
+    tail.set(bytes.subarray(fullLength));
+    tail[remaining] = 0x80;
+    const padding = new DataView(tail.buffer);
+    padding.setUint32(tail.length - 8, Math.floor(bytes.length / 0x20000000));
+    padding.setUint32(tail.length - 4, (bytes.length * 8) >>> 0);
     const words = new Uint32Array(64);
     const rotate = (value, count) => (value >>> count) | (value << (32 - count));
-    for (let offset = 0; offset < padded.length; offset += 64) {
-      for (let i = 0; i < 16; i++) words[i] = view.getUint32(offset + i * 4);
+    for (let offset = 0; offset < fullLength + tail.length; offset += 64) {
+      const view = offset < fullLength ? input : padding;
+      const blockOffset = offset < fullLength ? offset : offset - fullLength;
+      for (let i = 0; i < 16; i++) words[i] = view.getUint32(blockOffset + i * 4);
       for (let i = 16; i < 64; i++) {
         const x = words[i - 15], y = words[i - 2];
         words[i] = words[i - 16] + (rotate(x, 7) ^ rotate(x, 18) ^ (x >>> 3))
           + words[i - 7] + (rotate(y, 17) ^ rotate(y, 19) ^ (y >>> 10));
       }
-      let [a, b, c, d, e, f, g, h] = state;
+      let a = state[0], b = state[1], c = state[2], d = state[3];
+      let e = state[4], f = state[5], g = state[6], h = state[7];
       for (let i = 0; i < 64; i++) {
         const t1 = (h + (rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25))
           + ((e & f) ^ (~e & g)) + constants[i] + words[i]) >>> 0;
@@ -515,7 +529,8 @@ exit "$INSTALL_EXIT"
           + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
         h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
       }
-      [a, b, c, d, e, f, g, h].forEach((value, i) => { state[i] += value; });
+      state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+      state[4] += e; state[5] += f; state[6] += g; state[7] += h;
     }
     return Array.from(state, (value) => value.toString(16).padStart(8, '0')).join('');
   };
@@ -721,38 +736,20 @@ exit "$INSTALL_EXIT"
     try { provider = JSON.parse(raw); }
     catch (_) { throw new Error('控制器返回的订阅状态不是有效 JSON'); }
     if (!Array.isArray(provider?.proxies)) throw new Error('控制器未返回 main 节点列表');
-    // Only show a count: provider JSON may contain private node metadata.
-    const count = provider.proxies.filter((proxy) =>
-      proxy && typeof proxy.name === 'string' && proxy.name !== 'COMPATIBLE').length;
+    let count = 0;
+    for (const proxy of provider.proxies) {
+      if (typeof proxy?.name === 'string' && proxy.name !== 'COMPATIBLE') count++;
+    }
     return { count };
   };
 
-  const updateXdDockVisual = (open) => {
+  const setXdDockOpen = (open, reload = false) => {
     if (!xdDock) return;
     xdDock.open = Boolean(open);
     xdDock.body.style.display = xdDock.open ? 'block' : 'none';
     xdDock.toggleButton.textContent = xdDock.open ? '收起' : '展开';
     xdDock.toggleButton.setAttribute('aria-expanded', xdDock.open ? 'true' : 'false');
-    if (xdDock.open && controllerPort && xdDock.frame.src === 'about:blank') {
-      xdDock.frame.src = getXdUrl(false);
-    }
-  };
-
-  const setXdDockOpen = (open, persist = true, focus = false) => {
-    updateXdDockVisual(open);
-    if (persist) {
-      try { localStorage.setItem(XD_DOCK_STATE_KEY, open ? '1' : '0'); } catch (_) {}
-    }
-    if (open && focus && xdDock?.root) {
-      xdDock.root.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
-  const refreshXdDock = async () => {
-    if (!xdDock) return;
-    await refreshControllerPort();
-    xdDock.frame.src = getXdUrl(true);
-    setXdDockOpen(true, true, false);
+    xdDock.frame.src = xdDock.open ? getXdUrl(reload) : 'about:blank';
   };
 
   const mountXdDock = () => {
@@ -791,22 +788,22 @@ exit "$INSTALL_EXIT"
       open: false,
     };
 
-    const toggle = async () => {
+    const refreshButton = root.querySelector('.mi-xd-dock-refresh');
+    const openDock = async (reload) => {
+      const dock = xdDock;
+      if (!dock || dock.toggleButton.disabled) return;
+      dock.toggleButton.disabled = refreshButton.disabled = true;
       try {
-        if (!xdDock.open) await refreshControllerPort();
-        setXdDockOpen(!xdDock.open, true, false);
+        await refreshControllerPort();
+        if (xdDock === dock) setXdDockOpen(true, reload);
       } catch (error) {
         createToast(error.message || String(error), 'red', 6000);
+      } finally {
+        dock.toggleButton.disabled = refreshButton.disabled = false;
       }
     };
-    xdDock.toggleButton.onclick = () => { void toggle(); };
-    root.querySelector('.mi-xd-dock-refresh').onclick = () => {
-      refreshXdDock().catch((error) => createToast(error.message || String(error), 'red', 6000));
-    };
-
-    // Start closed after a page reload so a stale cached controller port never
-    // opens the iframe before the actual port has been read from config.yaml.
-    setXdDockOpen(false, false, false);
+    xdDock.toggleButton.onclick = () => xdDock?.open ? setXdDockOpen(false) : openDock(false);
+    refreshButton.onclick = () => openDock(true);
   };
 
   let globalBusy = false;
@@ -889,13 +886,14 @@ exit "$INSTALL_EXIT"
       try { await runShellWithRoot(`rm -f ${shellQuote(uploadedPath)}`, 15000); } catch (_) {}
       throw error;
     });
-    if (parseKeyValue(output).config_sha256 !== expectedHash) {
-      throw new Error('后端未确认正式配置与上传文件一致；请确认已配套升级 RC2.3 前后端，勿将此提示视为成功');
+    const receipt = parseKeyValue(output);
+    if (receipt.config_sha256 !== expectedHash) {
+      throw new Error('后端未确认正式配置与上传文件一致；请确认已配套升级 RC2.4.1 前后端，勿将此提示视为成功');
     }
     const applySeconds = ((Date.now() - applyStarted) / 1000).toFixed(1);
-    updateControllerPortFromStatus(output);
-    if (refreshCard) await refreshStatus(false, { ...currentState, ...parseKeyValue(output) });
-    return { output, uploadSeconds, applySeconds };
+    if (refreshCard) await refreshStatus(false, { ...currentState, ...receipt });
+    else updateControllerPortFromStatus(receipt);
+    return { receipt, uploadSeconds, applySeconds };
   };
 
   const applyEditedConfig = async (original, edited, progress) => {
@@ -1057,7 +1055,7 @@ exit "$INSTALL_EXIT"
 
   const openInstaller = async () => {
     const upgrading = await hasCompleteInstall();
-    const name = 'mi_mihomo_installer_v26_rc23';
+    const name = 'mi_mihomo_installer_v26_rc241';
     document.getElementById(name)?.remove();
     const created = createModal({
       name,
@@ -1068,7 +1066,7 @@ exit "$INSTALL_EXIT"
       content: `
         <div style="padding:10px;border-radius:9px;background:rgba(255,180,0,.12);font-size:.68rem;line-height:1.7">
           ${upgrading
-            ? `检测到现有完整安装，但后端不是 ${escapeHtml(BACKEND_VERSION)}。升级只替换脚本；现有 <code>config.yaml</code>、内核、provider、UI、日志和 secret 全部原样保留。`
+            ? '检测到现有安装。升级沿用 <code>config.yaml</code>，可选择同时更新内核。'
             : `先安装后端与配置模板。随后填写订阅链接并校验配置，成功后启动双栈 TProxy、开启开机自启。`}
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
@@ -1076,6 +1074,7 @@ exit "$INSTALL_EXIT"
           <button class="mi-install-local">使用本地安装包</button>
           <input class="mi-install-files" type="file" multiple accept=".json,.tar,application/json,application/x-tar" style="display:none">
         </div>
+        ${upgrading ? '<label><input class="mi-install-update-core" type="checkbox" checked> 同时升级 Mihomo 内核（需完整 arm64 包）</label>' : ''}
         <div style="font-size:.61rem;opacity:.7;line-height:1.65;margin-top:8px">
           本地安装需同时选择 <code>release-manifest.json</code> 和清单指定的 <code>.tar</code> 文件。发布包会先核对大小和 SHA-256，再执行其中的 <code>install.sh</code>。
           已安装设备可用 <code>upgrade.tar</code> 脚本包；全新安装需 <code>arm64.tar</code> 完整包。
@@ -1086,6 +1085,7 @@ exit "$INSTALL_EXIT"
     const githubButton = created.el.querySelector('.mi-install-github');
     const localButton = created.el.querySelector('.mi-install-local');
     const filesInput = created.el.querySelector('.mi-install-files');
+    const updateCoreBox = created.el.querySelector('.mi-install-update-core');
     const output = created.el.querySelector('.mi-install-output');
     let installing = false;
 
@@ -1093,30 +1093,33 @@ exit "$INSTALL_EXIT"
       installing = value;
       githubButton.disabled = value;
       localButton.disabled = value;
+      if (updateCoreBox) updateCoreBox.disabled = value;
       if (message) {
         output.style.display = 'block';
         output.textContent = message;
       }
     };
 
-    const install = async (manifest, packageFile) => {
+    const install = async (manifest, packageFile, updateCore) => {
       if (installing) return;
-      if (!confirm(`确定${upgrading ? '升级' : '安装'} Mihomo ${PLUGIN_VERSION} 吗？期间网络可能短暂中断。`)) return;
+      const action = updateCore ? '升级脚本和 Mihomo 内核' : upgrading ? '升级脚本' : '安装 Mihomo';
+      if (!confirm(`确定${action}（${PLUGIN_VERSION}）吗？期间网络可能短暂中断。`)) return;
       setInstalling(true, '正在获取、校验并执行安装包，请勿关闭 UFI-Tools……');
       const started = Date.now();
       try {
         const text = await runReleaseInstaller(manifest, packageFile, (message) => {
           output.textContent = `${message}\n请勿关闭窗口。`;
-        });
+        }, updateCore);
         const safeText = redactInstallOutput(text);
         output.textContent = `${safeText || '安装命令已完成。'}\n总耗时 ${((Date.now() - started) / 1000).toFixed(1)} 秒。`;
         const installed = await ensureBackend();
         if (!installed.ready) {
-          throw new Error(`安装脚本返回成功，但未检测到 RC2.3 后端。\n\n安装输出：\n${safeText || '设备未返回安装输出'}`);
+          throw new Error(`安装脚本返回成功，但未检测到 RC2.4.1 后端。\n\n安装输出：\n${safeText || '设备未返回安装输出'}`);
         }
         const waitingForSubscription = installed.state.configured === '0';
         createToast(waitingForSubscription ? '后端已就绪，请填写订阅链接'
-          : 'Mihomo RC2.3 升级完成', 'green', 7000);
+          : 'Mihomo RC2.4.1 升级完成', 'green', 7000);
+        setInstalling(false);
         closeModal(created.id);
         await openManager(installed.output);
         if (waitingForSubscription) await openSubscriptionManager();
@@ -1133,12 +1136,13 @@ exit "$INSTALL_EXIT"
 
     githubButton.onclick = async () => {
       if (installing) return;
+      const updateCore = Boolean(updateCoreBox?.checked);
       try {
         setInstalling(true, '正在读取 GitHub 发布清单……');
-        const manifest = selectInstallPackage(await fetchReleaseManifest(), upgrading);
+        const manifest = selectInstallPackage(await fetchReleaseManifest(), upgrading && !updateCore);
         output.textContent = `设备将下载 ${manifest.package.name}（${formatBytes(manifest.package.bytes)}）并校验 SHA-256……`;
         setInstalling(false);
-        await install(manifest, null);
+        await install(manifest, null, updateCore);
       } catch (error) {
         console.error(error);
         output.style.display = 'block';
@@ -1155,16 +1159,20 @@ exit "$INSTALL_EXIT"
       const files = [...(filesInput.files || [])];
       filesInput.value = '';
       if (!files.length) return;
+      const updateCore = Boolean(updateCoreBox?.checked);
       try {
         const manifestFile = files.find((file) => file.name.endsWith('.json'));
         if (!manifestFile) throw new Error('请选择 release-manifest.json');
         const fullManifest = await readManifestFile(manifestFile);
-        let manifest = selectInstallPackage(fullManifest, upgrading);
+        let manifest = selectInstallPackage(fullManifest, upgrading && !updateCore);
         // Existing users may also install with the full package offline.
         if (!files.some((file) => file.name === manifest.package.name) && files.some((file) => file.name === fullManifest.package.name)) manifest = fullManifest;
         const packageFile = files.find((file) => file.name === manifest.package.name);
-        if (!packageFile) throw new Error(`请选择清单指定的 ${manifest.package.name}`);
-        await install(manifest, packageFile);
+        if (!packageFile) {
+          const hint = updateCore ? '。若仅升级脚本，请取消勾选“同时升级 Mihomo 内核”' : '';
+          throw new Error(`请选择清单指定的 ${manifest.package.name}${hint}`);
+        }
+        await install(manifest, packageFile, updateCore);
       } catch (error) {
         console.error(error);
         output.style.display = 'block';
@@ -1273,10 +1281,6 @@ exit "$INSTALL_EXIT"
     bindAction('#mi_uninstall', '正在彻底卸载 Mihomo……', async () => {
       if (!confirm('确定彻底卸载吗？\n\n这会立即停止 Mihomo，清除 IPv4/IPv6 TProxy 与开机自启，并永久删除所有后端配置、节点缓存、日志和备份。\n\n此操作不可恢复。')) return;
       const text = await runBackend('uninstall', ['PURGE'], 180000);
-      try {
-        localStorage.removeItem(XD_DOCK_STATE_KEY);
-        localStorage.removeItem(XD_CONTROLLER_PORT_KEY);
-      } catch (_) {}
       xdDock?.root?.remove();
       xdDock = null;
       closeModal(created.id);
@@ -1298,8 +1302,8 @@ exit "$INSTALL_EXIT"
       await withBusy('正在上传、校验并应用配置……', async () => {
         try {
           const applied = await applyConfigFile(file);
-          const mainSynced = parseKeyValue(applied.output).main_refreshed === '1';
-          if (timingLine) timingLine.textContent = `配置已应用（${parseKeyValue(applied.output).apply_mode === 'reload' ? '热加载' : '重启'}）；上传 ${applied.uploadSeconds} 秒，应用 ${applied.applySeconds} 秒。`;
+          const mainSynced = applied.receipt.main_refreshed === '1';
+          if (timingLine) timingLine.textContent = `配置已应用（${applied.receipt.apply_mode === 'reload' ? '热加载' : '重启'}）；上传 ${applied.uploadSeconds} 秒，应用 ${applied.applySeconds} 秒。`;
           createToast(`配置已应用${mainSynced ? '，main 已同步' : ''}（上传 ${applied.uploadSeconds} 秒，应用 ${applied.applySeconds} 秒）`, 'green', 6000);
         } catch (error) {
           const message = error.message || String(error);
@@ -1314,12 +1318,7 @@ exit "$INSTALL_EXIT"
     await refreshStatus(false, knownStatus);
   };
 
-  let actionsContainer = null;
-  for (let i = 0; i < 200; i++) {
-    actionsContainer = document.querySelector('.actions-buttons');
-    if (actionsContainer) break;
-    await wait(100);
-  }
+  const actionsContainer = await findActionsContainer();
   if (!actionsContainer) {
     createToast('未找到 UFI-Tools 操作按钮区，插件未加载。', 'red');
     return;

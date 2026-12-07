@@ -11,7 +11,7 @@ mkdir -p "$BASE/run" "$BASE/logs"
 # The boot log used to grow forever. Trim it before opening the append
 # redirection so the operation is safe and deterministic.
 if [ -f "$BOOT_LOG" ]; then
-  BOOT_SIZE=$(wc -c < "$BOOT_LOG" 2>/dev/null || echo 0)
+  BOOT_SIZE=$(file_size "$BOOT_LOG")
   if [ "$BOOT_SIZE" -gt "$BOOT_LOG_MAX_BYTES" ] 2>/dev/null; then
     BOOT_TEMP=/data/local/tmp/.f50_mihomo_boot.$$.tmp
     if tail -c "$BOOT_LOG_KEEP_BYTES" "$BOOT_LOG" > "$BOOT_TEMP" 2>/dev/null; then
@@ -84,20 +84,10 @@ fi
   # Give the mobile network and Android networking services time to settle.
   sleep 20
 
-  if [ -f "$PIDFILE" ]; then
-    PID=$(head -n 1 "$PIDFILE" 2>/dev/null || true)
-    case "$PID" in
-      ''|*[!0-9]*) ;;
-      *)
-        if kill -0 "$PID" 2>/dev/null; then
-          EXE=$(readlink "/proc/$PID/exe" 2>/dev/null || true)
-          if [ "$EXE" = "$BIN" ]; then
-            echo "Mihomo already running, PID=$PID"
-            exit 0
-          fi
-        fi
-        ;;
-    esac
+  PID=$(read_first_line "$PIDFILE") || PID=''
+  if is_mihomo_pid "$PID"; then
+    echo "Mihomo already running, PID=$PID"
+    exit 0
   fi
 
   [ -x "$BIN" ] || { echo "Error: Mihomo binary not executable"; exit 1; }

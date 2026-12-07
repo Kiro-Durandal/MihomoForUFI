@@ -1,11 +1,12 @@
-# Mihomo Beta 2.6-RC2.3 公共安装模板
+# Mihomo Beta 2.6-RC2.4.1 公共安装模板
 # 后端可先安装，随后由设备管理窗口替换主订阅占位符并启用 Mihomo。
 # 请勿把安装后生成的 config.yaml 上传到公开仓库。
 # external-controller 对局域网开放，初始密钥按发布要求设为 123456；安装后建议尽快改成长随机值。
 
 # 基础运行参数：规则模式、双栈解析、允许局域网设备使用。
 mode: rule
-log-level: info
+# 默认写警告和错误。排查连通性或核对规则命中时可临时用 info。
+log-level: warning
 ipv6: true
 find-process-mode: 'off'
 unified-delay: true
@@ -17,7 +18,7 @@ bind-address: '*'
 # 123456 只是首次安装默认值，不应长期保留在不可信局域网。
 external-controller: 0.0.0.0:9099
 external-ui: /data/f50-mihomo/ui
-external-ui-url: "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"
+external-ui-url: "https://github.com/MetaCubeX/metacubexd/releases/download/v1.278.1/compressed-dist.tgz"
 secret: '123456'
 external-controller-cors:
   allow-origins:
@@ -533,10 +534,11 @@ rules:
 - RULE-SET,Ai,Ai平台
 - RULE-SET,youtube,油管视频
 - RULE-SET,bilibili,哔哩哔哩
+  # Steam 国内下载及连接管理器与通用 Steam 规则重叠，优先直连。
+- RULE-SET,steamCN,DIRECT
 - RULE-SET,steam,Steam
 - RULE-SET,msServe,微软服务
   # 中国大陆及私有网络直连（含国内 IPv6）。
-- RULE-SET,steamCN,DIRECT
 - RULE-SET,ChinaMedia,DIRECT
 - RULE-SET,ChinaDomain,DIRECT
 - RULE-SET,ChinaCompanyIp,DIRECT

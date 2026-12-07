@@ -1,4 +1,4 @@
-name: Publish RC2.3
+name: Publish RC2.4.1
 
 on:
   workflow_dispatch:
@@ -6,28 +6,27 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/release-rc2.3.yml
+      - .github/workflows/release-rc2.4.1.yml
 
 permissions:
   contents: write
 
 concurrency:
-  group: publish-v2.6-rc2.3
+  group: publish-v2.6-rc2.4.1
   cancel-in-progress: false
 
 jobs:
   publish:
-    name: Build, tag and publish RC2.3
+    name: Build, tag and publish RC2.4.1
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      RELEASE_TAG: v2.6-rc2.3
-      MIHOMO_GZ_SHA256: de00bc53ed151636ca078c812a82a5315687d8d52164db230f1935b2a37904f6
-      MIHOMO_SOURCE_SHA256: 5a04aa9cf4520e06fa1c13d37b6aca49209479690722d485c40034ab17f8581f
+      RELEASE_TAG: v2.6-rc2.4.1
+      MIHOMO_VERSION: v1.19.34
 
     steps:
       - name: Check out the release source
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -40,34 +39,29 @@ jobs:
             exit 1
           fi
 
-      - name: Download and verify the pinned Mihomo runtime and source
+      - name: Fetch the pinned Mihomo runtime and source
         shell: bash
         run: |
           set -euo pipefail
-          runtime_gz="${RUNNER_TEMP}/mihomo-android-arm64-v8-v1.19.31.gz"
+          runtime_gz="mihomo-android-arm64-v8-${MIHOMO_VERSION}.gz"
           mkdir -p runtime
           curl --fail --location --proto '=https' --tlsv1.2 \
-            --output "${runtime_gz}" \
-            'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-android-arm64-v8-v1.19.31.gz'
-          printf '%s  %s\n' "${MIHOMO_GZ_SHA256}" "${runtime_gz}" | sha256sum --check --strict
-          gzip --decompress --stdout "${runtime_gz}" > runtime/mihomo
-          chmod 0755 runtime/mihomo
+            --output "runtime/${runtime_gz}" \
+            "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${runtime_gz}"
 
           curl --fail --location --proto '=https' --tlsv1.2 \
-            --output runtime/mihomo-v1.19.31-source.tar.gz \
-            'https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/v1.19.31'
-          printf '%s  %s\n' "${MIHOMO_SOURCE_SHA256}" 'runtime/mihomo-v1.19.31-source.tar.gz' \
-            | sha256sum --check --strict
+            --output "runtime/mihomo-${MIHOMO_VERSION}-source.tar.gz" \
+            "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/${MIHOMO_VERSION}"
 
       - name: Validate source scripts
         shell: bash
         run: |
           set -euo pipefail
-          node --check mihomo-ufi-device-manager-beta2.6-rc2.3.js
+          node --check mihomo-ufi-device-manager-beta2.6-rc2.4.1.js
           node tools/test-config-edit.js
-          node tools/test-release-fetch.js
           node tools/test-provider-refresh.js
           node tools/test-config-transaction.js
+          node tools/test-forwarding.js
           node tools/test-config-dialogs.js
           node tools/test-frontend-startup.js
           while IFS= read -r -d '' script; do
@@ -84,10 +78,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          asset='dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-arm64.tar'
+          asset='dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-arm64.tar'
           manifest='dist/release-manifest.json'
-          source_asset='dist/mihomo-v1.19.31-source.tar.gz'
-          upgrade_asset='dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-upgrade.tar'
+          source_asset="dist/mihomo-${MIHOMO_VERSION}-source.tar.gz"
+          upgrade_asset='dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-upgrade.tar'
 
           test "$(jq -r '.published' "${manifest}")" = 'true'
           test "$(jq -r '.package.sha256' "${manifest}")" = "$(sha256sum "${asset}" | cut -d ' ' -f 1)"
@@ -98,20 +92,21 @@ jobs:
           test "$(jq -r '.third_party_source.bytes' "${manifest}")" = "$(stat --format='%s' "${source_asset}")"
 
           (cd dist && sha256sum --check --strict SHA256SUMS.release.txt)
+          node tools/test-release-fetch.js
 
           archive_entries="$(tar --list --file "${asset}")"
           grep --fixed-strings --line-regexp \
-            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.3/LICENSE' <<<"${archive_entries}"
+            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1/LICENSE' <<<"${archive_entries}"
           grep --fixed-strings --line-regexp \
-            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.3/THIRD_PARTY_NOTICES.md' <<<"${archive_entries}"
+            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1/THIRD_PARTY_NOTICES.md' <<<"${archive_entries}"
           grep --fixed-strings --line-regexp \
-            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.3/runtime/mihomo.gz' <<<"${archive_entries}"
+            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1/runtime/mihomo.gz' <<<"${archive_entries}"
           if grep --fixed-strings --line-regexp \
-            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.3/runtime/mihomo' <<<"${archive_entries}"; then
+            'Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1/runtime/mihomo' <<<"${archive_entries}"; then
             echo 'Uncompressed Mihomo binary must not be placed in the release package.' >&2
             exit 1
           fi
-          if grep --fixed-strings 'mihomo-v1.19.31-source.tar.gz' <<<"${archive_entries}"; then
+          if grep --fixed-strings "mihomo-${MIHOMO_VERSION}-source.tar.gz" <<<"${archive_entries}"; then
             echo 'The corresponding-source archive must remain a separate release asset.' >&2
             exit 1
           fi
@@ -128,9 +123,9 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- release-manifest.json SHA256SUMS.txt
           git diff --cached --check
-          git commit -m 'chore: finalize v2.6-rc2.3 release manifest'
+          git commit -m 'chore: finalize v2.6-rc2.4.1 release manifest'
           git push origin HEAD:main
-          git tag --annotate "${RELEASE_TAG}" --message 'Mihomo UFI-Tools Beta 2.6-RC2.3'
+          git tag --annotate "${RELEASE_TAG}" --message 'Mihomo UFI-Tools Beta 2.6-RC2.4.1'
           git push origin "refs/tags/${RELEASE_TAG}"
 
       - name: Publish the GitHub prerelease
@@ -140,14 +135,14 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "${RELEASE_TAG}" \
-            dist/mihomo-ufi-device-manager-beta2.6-rc2.3.js \
+            dist/mihomo-ufi-device-manager-beta2.6-rc2.4.1.js \
             dist/release-manifest.json \
-            dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-arm64.tar \
-            dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-upgrade.tar \
-            dist/mihomo-v1.19.31-source.tar.gz \
+            dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-arm64.tar \
+            dist/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-upgrade.tar \
+            "dist/mihomo-${MIHOMO_VERSION}-source.tar.gz" \
             dist/SHA256SUMS.release.txt \
             --verify-tag \
             --prerelease \
-            --title 'MiCatty / Mihomo UFI-Tools Beta 2.6-RC2.3' \
-            --notes-file .github/RELEASE-NOTES-RC2.3.md \
+            --title 'MiCatty / Mihomo UFI-Tools Beta 2.6-RC2.4.1' \
+            --notes-file .github/RELEASE-NOTES-RC2.4.1.md \
             --generate-notes

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
-const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'), 'utf8');
+const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'ufi-backend.sh'), 'utf8');
 for (const id of ['start', 'config_test', 'backup_create', 'backup_manage', 'provider_check', 'diagnostic', 'xd_open', 'xd_toggle', 'controller_check', 'xd_upgrade', 'controller_9099']) {
   assert.doesNotMatch(frontend, new RegExp(`id="mi_${id}"`), id);

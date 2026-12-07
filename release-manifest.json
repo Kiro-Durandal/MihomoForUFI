@@ -1,29 +1,29 @@
 {
   "schema": 1,
-  "version": "2.6-RC2.3",
+  "version": "2.6-RC2.4.1",
   "published": true,
   "package": {
-    "name": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-arm64.tar",
-    "root_dir": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.3",
-    "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.3/Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-arm64.tar",
-    "sha256": "76dbbfab48069720ac24027ced4cadcd60c64f42225859eb22dcfade3bc5d034",
-    "bytes": 22517760
+    "name": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-arm64.tar",
+    "root_dir": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1",
+    "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.4.1/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-arm64.tar",
+    "sha256": "df577ce43bb2e0323a213a3944a83a77008f3be9c4d8c1509838461b263a1488",
+    "bytes": 22023680
   },
   "upgrade_package": {
-    "name": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-upgrade.tar",
-    "root_dir": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.3",
-    "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.3/Mihomo-UFI-Device-Manager-Beta2.6-RC2.3-upgrade.tar",
-    "sha256": "9d79d893ee27d9c96a2beaf7f993feb91a422f0fe3baf08f723456c6c900d6ea",
-    "bytes": 204800
+    "name": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-upgrade.tar",
+    "root_dir": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1",
+    "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.4.1/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-upgrade.tar",
+    "sha256": "11dd1911acebb04efbce2c592ef350de2bc14dc29dee5b4f706a73e10fc33f72",
+    "bytes": 226304
   },
   "third_party_source": {
     "component": "MetaCubeX/mihomo",
-    "version": "v1.19.31",
+    "version": "v1.19.34",
     "license": "GPL-3.0-only",
-    "name": "mihomo-v1.19.31-source.tar.gz",
-    "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.3/mihomo-v1.19.31-source.tar.gz",
-    "upstream": "https://github.com/MetaCubeX/mihomo/tree/v1.19.31",
-    "sha256": "5a04aa9cf4520e06fa1c13d37b6aca49209479690722d485c40034ab17f8581f",
-    "bytes": 1263209
+    "name": "mihomo-v1.19.34-source.tar.gz",
+    "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.4.1/mihomo-v1.19.34-source.tar.gz",
+    "upstream": "https://github.com/MetaCubeX/mihomo/tree/v1.19.34",
+    "sha256": "e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028",
+    "bytes": 1299232
   }
 }

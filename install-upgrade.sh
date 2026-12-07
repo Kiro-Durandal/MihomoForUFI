@@ -1,25 +1,33 @@
 #!/system/bin/sh
 
-# Transactional Mihomo 2.6-RC2.3 dual-stack upgrade.
+# Transactional Mihomo 2.6-RC2.4.1 dual-stack upgrade.
 # Default: install, restart, verify, and automatically roll back on failure.
 # Use --stage-only to install without restarting the currently running service.
 
 set -u
 
 D=$(dirname "$0")
-BASE=/data/f50-mihomo
+. "$D/scripts/env.sh" || exit 1
 SCRIPTS=$BASE/scripts
-BIN=$BASE/bin/mihomo
-CFG=$BASE/config/config.yaml
 INSTALL_LOCK=$BASE/run/install-v26.lock
+BACKEND_LOCK=$BASE/run/ufi-backend.lock
 LAST_BACKUP=$BASE/run/last-v26-upgrade-backup
 FILES='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh'
 BACKUP_READY=0
 BACKUP_DIR=''
+NEW_CORE=''
+KEEP_CORE=0
+RESTORE_RUNTIME=0
+HAVE_BACKEND_LOCK=0
 
 say() { printf '%s\n' "$*"; }
 
 release_lock() {
+  if [ -n "$NEW_CORE" ]; then rm -f "$NEW_CORE"; fi
+  if [ "$HAVE_BACKEND_LOCK" -eq 1 ]; then
+    rm -f "$BACKEND_LOCK/pid" 2>/dev/null || true
+    rmdir "$BACKEND_LOCK" 2>/dev/null || true
+  fi
   rm -f "$INSTALL_LOCK/pid" 2>/dev/null || true
   rmdir "$INSTALL_LOCK" 2>/dev/null || true
 }
@@ -34,11 +42,15 @@ discard_upgrade_backup() {
 
 acquire_lock() {
   if mkdir "$INSTALL_LOCK" 2>/dev/null; then
-    printf '%s\n' "$$" > "$INSTALL_LOCK/pid"
+    if ! printf '%s\n' "$$" > "$INSTALL_LOCK/pid"; then
+      rmdir "$INSTALL_LOCK" 2>/dev/null || true
+      die '无法记录升级锁'
+    fi
     return 0
   fi
 
   OLD_PID=$(sed -n '1p' "$INSTALL_LOCK/pid" 2>/dev/null || true)
+  [ -n "$OLD_PID" ] || die '另一个升级操作正在取得锁，请稍后再试'
   case "$OLD_PID" in
     ''|*[!0-9]*) OLD_PID='' ;;
   esac
@@ -49,7 +61,23 @@ acquire_lock() {
   rm -f "$INSTALL_LOCK/pid" 2>/dev/null || true
   rmdir "$INSTALL_LOCK" 2>/dev/null || die "发现无法自动清理的升级锁：$INSTALL_LOCK"
   mkdir "$INSTALL_LOCK" 2>/dev/null || die '无法取得升级锁'
-  printf '%s\n' "$$" > "$INSTALL_LOCK/pid"
+  if ! printf '%s\n' "$$" > "$INSTALL_LOCK/pid"; then
+    rmdir "$INSTALL_LOCK" 2>/dev/null || true
+    die '无法记录升级锁'
+  fi
+}
+
+lock_backend() {
+  if ! mkdir "$BACKEND_LOCK" 2>/dev/null; then
+    OWNER_PID=$(read_first_line "$BACKEND_LOCK/pid") || OWNER_PID=''
+    if [ -z "$OWNER_PID" ] || { valid_pid "$OWNER_PID" && kill -0 "$OWNER_PID" 2>/dev/null; }; then
+      die '另一个后端操作正在运行，请稍后升级'
+    fi
+    rm -f "$BACKEND_LOCK/pid" && rmdir "$BACKEND_LOCK" && mkdir "$BACKEND_LOCK" ||
+      die '无法取得后端升级锁'
+  fi
+  HAVE_BACKEND_LOCK=1
+  printf '%s\n' "$$" > "$BACKEND_LOCK/pid" || die '无法记录后端升级锁'
 }
 
 restore_files() {
@@ -69,7 +97,25 @@ die() {
   say "ERROR: $*" >&2
   if [ "$BACKUP_READY" -eq 1 ]; then
     say '正在恢复升级前脚本……' >&2
-    restore_files || say "ERROR: 自动恢复脚本失败；备份位于 $BACKUP_DIR" >&2
+    if [ "$RESTORE_RUNTIME" -eq 1 ]; then sh "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true; fi
+    if [ "$KEEP_CORE" -eq 1 ]; then
+      if mv -f "$BACKUP_DIR/.mihomo-previous" "$BIN"; then
+        KEEP_CORE=0
+      else
+        say "ERROR: 旧内核备份位于 $BACKUP_DIR/.mihomo-previous" >&2
+      fi
+    fi
+    if restore_files; then
+      if [ "$RESTORE_RUNTIME" -eq 1 ] && [ "$KEEP_CORE" -eq 0 ]; then
+        if sh "$SCRIPTS/start.sh"; then
+          say '已恢复升级前脚本与服务。' >&2
+        else
+          say "ERROR: 旧版脚本已恢复，重新启动失败。备份位于 $BACKUP_DIR" >&2
+        fi
+      fi
+    else
+      say "ERROR: 自动恢复脚本失败；备份位于 $BACKUP_DIR" >&2
+    fi
   fi
   exit 1
 }
@@ -105,18 +151,27 @@ read_config_value() {
 [ -x "$BIN" ] || die "未找到可执行 Mihomo：$BIN"
 [ -f "$CFG" ] || die "未找到配置：$CFG"
 PENDING_UPGRADE=0
-if [ "${1:-}" = '--pending' ]; then
+STAGE_ONLY=0
+UPDATE_CORE=0
+for FLAG in "$@"; do
+  case "$FLAG" in
+    --pending) PENDING_UPGRADE=1 ;;
+    --stage-only) STAGE_ONLY=1 ;;
+    --update-core) UPDATE_CORE=1 ;;
+    *) die "未知升级选项：$FLAG" ;;
+  esac
+done
+if [ "$PENDING_UPGRADE" -eq 1 ]; then
   [ -f "$BASE/run/setup-pending" ] || die '待配置升级模式缺少 setup-pending 标记'
   grep -q '    url: __SUBSCRIPTION_URL__' "$CFG" || die '待配置标记与订阅占位符不一致，拒绝升级'
-  PENDING_UPGRADE=1
 fi
+[ "$STAGE_ONLY:$UPDATE_CORE" != '1:1' ] || die '更换内核须验证启动，请移除 --no-start'
 
 mkdir -p "$BASE/run" "$BASE/backups" || die '无法创建升级工作目录'
 acquire_lock
 trap release_lock EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'die "升级被中断"' HUP INT TERM
+lock_backend
 
 say '== 只读预检 =='
 for NAME in $FILES; do
@@ -145,8 +200,20 @@ case "$FAKE_IP6_RANGE" in
   *) die '配置缺少有效的 dns.fake-ip-range6' ;;
 esac
 
+CHECK_BIN=$BIN
+if [ "$UPDATE_CORE" -eq 1 ]; then
+  [ -f "$D/runtime/mihomo.gz" ] || die '升级内核需使用完整 arm64 安装包'
+  NEW_CORE=$(mktemp "$BASE/bin/.mihomo-new.XXXXXX") || die '无法暂存新版内核'
+  unpack_mihomo "$D/runtime/mihomo.gz" "$NEW_CORE" || die '无法解压新版内核'
+  "$NEW_CORE" -v || die '新版内核无法在此设备运行'
+  if cmp -s "$NEW_CORE" "$BIN"; then
+    say '当前内核与完整包一致。'
+  else
+    CHECK_BIN=$NEW_CORE
+  fi
+fi
 if [ "$PENDING_UPGRADE" -eq 0 ]; then
-  "$BIN" -t -d "$BASE" -f "$CFG" || die '当前 Mihomo 配置校验失败'
+  "$CHECK_BIN" -t -d "$BASE" -f "$CFG" || die '内核未通过现有配置校验'
 else
   say 'INFO: 待配置后端保留订阅占位符；跳过尚无法执行的 Mihomo 配置校验。'
 fi
@@ -169,6 +236,19 @@ printf '%s\n' "$BACKUP_DIR" > "$LAST_BACKUP" || die '无法记录回退点'
 chmod 600 "$LAST_BACKUP" 2>/dev/null || true
 say "升级前脚本已备份：$BACKUP_DIR"
 
+if [ "$CHECK_BIN" != "$BIN" ]; then
+  if [ "$PENDING_UPGRADE" -eq 0 ]; then
+    PID=$(read_first_line "$PIDFILE") || PID=''
+    if is_mihomo_pid "$PID"; then RESTORE_RUNTIME=1; fi
+    sh "$SCRIPTS/stop.sh" || die '停止旧内核失败'
+  fi
+  # Keep the old inode for rollback, falling back to a copy if needed.
+  ln "$BIN" "$BACKUP_DIR/.mihomo-previous" 2>/dev/null ||
+    cp -p "$BIN" "$BACKUP_DIR/.mihomo-previous" || die '无法保存旧内核'
+  KEEP_CORE=1
+  mv -f "$NEW_CORE" "$BIN" || die '替换内核失败'
+fi
+
 for NAME in $FILES; do
   SOURCE=$(source_for "$NAME")
   TEMP=$SCRIPTS/.$NAME.new.$$
@@ -177,23 +257,29 @@ for NAME in $FILES; do
   mv "$TEMP" "$SCRIPTS/$NAME" || die "安装 $NAME 失败"
 done
 
-BACKUP_READY=0
-say 'Beta 2.6-RC2.3 脚本已原子安装；现有 config.yaml 未作任何修改。'
+say 'Beta 2.6-RC2.4.1 脚本已安装，沿用现有配置。'
 
 if [ "$PENDING_UPGRADE" -eq 1 ]; then
+  BACKUP_READY=0
+  KEEP_CORE=0
   discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
   say '待配置后端升级完成；保持 Mihomo 停止，不设置开机自启。'
   exit 0
 fi
 
-if [ "${1:-}" = '--stage-only' ]; then
+if [ "$STAGE_ONLY" -eq 1 ]; then
+  BACKUP_READY=0
   discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
-  say '已按 stage-only 模式保留当前进程。下次重启 Mihomo 时启用 RC2.3 脚本。'
+  say '已按 stage-only 模式保留当前进程。下次重启 Mihomo 时启用 RC2.4.1 脚本。'
   exit 0
 fi
 
 say '== 首次双栈重启与健康检查 =='
-if OUTPUT=$(sh "$SCRIPTS/ufi-backend.sh" restart 2>&1); then
+RESTORE_RUNTIME=1
+if OUTPUT=$(sh "$SCRIPTS/ufi-backend.sh" restart --upgrade "$$" 2>&1); then
+  RESTORE_RUNTIME=0
+  BACKUP_READY=0
+  KEEP_CORE=0
   say "$OUTPUT"
   say '升级成功：IPv4 与 IPv6 TProxy 健康检查均已通过。'
   discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
@@ -201,15 +287,4 @@ if OUTPUT=$(sh "$SCRIPTS/ufi-backend.sh" restart 2>&1); then
 fi
 
 say "$OUTPUT" >&2
-say '双栈启动失败，开始自动恢复升级前脚本……' >&2
-sh "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true
-BACKUP_READY=1
-restore_files || die "恢复旧脚本失败；请从 $BACKUP_DIR 手动恢复"
-BACKUP_READY=0
-
-if sh "$SCRIPTS/start.sh"; then
-  say '已自动恢复升级前脚本与运行状态。2.6-RC2.3 未生效。' >&2
-else
-  say "ERROR: 旧版脚本已恢复，但重新启动失败。备份位于 $BACKUP_DIR" >&2
-fi
-exit 1
+die '双栈启动失败，正在恢复升级前版本'

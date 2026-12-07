@@ -3,9 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.3.js'), 'utf8');
+const source = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
 const begin = source.indexOf('  const countIndent =');
-const end = source.indexOf('  const updateXdDockVisual =', begin);
+const end = source.indexOf('  const setXdDockOpen =', begin);
 assert.ok(begin >= 0 && end > begin, 'front-end config helpers must be present');
 
 let providerResponse = JSON.stringify({ proxies: [{ name: 'example-node' }, { name: 'COMPATIBLE' }] });
