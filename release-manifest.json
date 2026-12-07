@@ -6,15 +6,15 @@
     "name": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-arm64.tar",
     "root_dir": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1",
     "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.4.1/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-arm64.tar",
-    "sha256": "df577ce43bb2e0323a213a3944a83a77008f3be9c4d8c1509838461b263a1488",
-    "bytes": 22023680
+    "sha256": "841df58d0d0fa31c0a63ef968036574c32fca0aa6df891d49fafc47646d3e1d9",
+    "bytes": 22026240
   },
   "upgrade_package": {
     "name": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-upgrade.tar",
     "root_dir": "Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1",
     "url": "https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.4.1/Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1-upgrade.tar",
-    "sha256": "11dd1911acebb04efbce2c592ef350de2bc14dc29dee5b4f706a73e10fc33f72",
-    "bytes": 226304
+    "sha256": "8407b1f396eed9b599d239deb0e1eb9e69ae6603acf79c62958dd581dbcfc090",
+    "bytes": 235520
   },
   "third_party_source": {
     "component": "MetaCubeX/mihomo",
