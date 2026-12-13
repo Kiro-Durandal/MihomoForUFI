@@ -89,7 +89,7 @@ payload:
 
   # Respawn 主域及子域
   # https://crt.name/v1/search?apex=respawn.com
-  - DOMAIN-SUFFIX,respawn.com
+  #- DOMAIN-SUFFIX,respawn.com
 
   # Battle.net 国际服、暴雪游戏和 Call of Duty
   - DOMAIN,battle.net
@@ -176,21 +176,21 @@ payload:
   - DOMAIN-SUFFIX,auth.xboxlive.com
 
   # Roblox 与 Minecraft 国际服务
-  - DOMAIN,www.roblox.com
-  - DOMAIN,auth.roblox.com
-  - DOMAIN,apis.roblox.com
-  - DOMAIN,games.roblox.com
-  - DOMAIN,gamejoin.roblox.com
-  - DOMAIN,assetgame.roblox.com
-  - DOMAIN,friends.roblox.com
-  - DOMAIN,presence.roblox.com
-  - DOMAIN,groups.roblox.com
-  - DOMAIN,economy.roblox.com
-  - DOMAIN,www.minecraft.net
-  - DOMAIN,api.minecraftservices.com
-  - DOMAIN,api.mojang.com
-  - DOMAIN,sessionserver.mojang.com
-  - DOMAIN,textures.minecraft.net
+  #- DOMAIN,www.roblox.com
+  #- DOMAIN,auth.roblox.com
+  #- DOMAIN,apis.roblox.com
+  #- DOMAIN,games.roblox.com
+  #- DOMAIN,gamejoin.roblox.com
+  #- DOMAIN,assetgame.roblox.com
+  #- DOMAIN,friends.roblox.com
+  #- DOMAIN,presence.roblox.com
+  #- DOMAIN,groups.roblox.com
+  #- DOMAIN,economy.roblox.com
+  #- DOMAIN,www.minecraft.net
+  #- DOMAIN,api.minecraftservices.com
+  #- DOMAIN,api.mojang.com
+  #- DOMAIN,sessionserver.mojang.com
+  #- DOMAIN,textures.minecraft.net
 
   # Steam 游戏和国际服服务
   - DOMAIN,accounts.krafton.com
