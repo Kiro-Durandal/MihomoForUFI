@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
-const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
+const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'ufi-backend.sh'), 'utf8');
 const shellQuote = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -222,6 +222,43 @@ async function backendTests() {
     assert.equal(parseKeyValue(result.stdout).apply_mode, 'restart', 'a new IPv4 Fake-IP pool must recheck the UDP bypasses');
     reset(); write('backend/live', '1'); write('backend/no-reload', '1'); result = apply(changed);
     assert.equal(result.status, 0, result.stderr); assert.equal(parseKeyValue(result.stdout).apply_mode, 'restart');
+
+    // Exercise prepared-cache transactions without calling a network or a device.
+    const cache = 'main-stage2-0123456789abcdef01234567.yaml';
+    const seeded = changed + '# ' + cache + '\n';
+    write('backend/scripts/stage2', scriptHeader + `
+      if [ "$1" = active ]; then cat >/dev/null; [ ! -e "$BASE/no-active" ]; exit $?; fi
+      [ "$1" = STAGE_TWO ] || exit 22
+      cat "$2" > "$5/candidate"
+      echo '# ${cache}' >> "$5/candidate"
+      printf '%s' '${cache}' > "$5/cache"
+      echo seed > "$5/payload"
+      echo relay > "$5/selection"
+      echo relay_attempt=2 > "$5/stats"
+    `);
+    write('curl', scriptHeader + `
+      case "$*" in
+        *'/providers/proxies/main'*) echo status ;;
+        *'/proxies/%E8%'*) printf 204 ;;
+        *) exit 1 ;;
+      esac
+    `);
+    reset(); write('backend/no-active', '1');
+    result = apply(changed, 'STAGE_TWO', hash(changed), hash(old));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /有效节点校验失败/);
+    assert.equal(readCfg(), old);
+    assert.ok(!fs.existsSync(path.join(fixture, 'backend/providers', cache)));
+    fs.unlinkSync(path.join(fixture, 'backend/no-active'));
+    result = apply(changed, 'STAGE_TWO', hash(changed), hash(old));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readCfg(), seeded);
+    assert.equal(parseKeyValue(result.stdout).config_sha256, hash(seeded));
+    assert.equal(parseKeyValue(result.stdout).upload_sha256, hash(changed));
+    assert.equal(parseKeyValue(result.stdout).relay_attempt, '2');
+    assert.ok(fs.existsSync(path.join(fixture, 'backend/providers', cache)));
+    assert.ok(!fs.readdirSync(path.join(fixture, 'backend/run')).some(f => f.startsWith('sub.')));
+    console.log('PASS staged cache commit, rejection, cleanup and separate upload/config receipts');
 
     // Reproduce the actual UFI contract: success:true even when the inner
     // backend rolls back. Execute the new frontend's real wrapper as well.

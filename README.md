@@ -1,6 +1,6 @@
-# Mihomo UFI-Tools 设备管理 Beta 2.6-RC2.4.1
+# Mihomo UFI-Tools 设备管理 Beta 2.6-RC2.5.1
 
-MiCatty 依赖与资源开销维护版本，适用于满足兼容条件的 Android arm64 UFI 设备。[GitHub 预发布](https://github.com/Kiro-Durandal/MihomoForUFI/releases/tag/v2.6-rc2.4.1)
+[MiCatty 预发布版](https://github.com/Kiro-Durandal/MihomoForUFI/releases/tag/v2.6-rc2.5.1)。安装清单随 JS 一起生成，GitHub 在线安装只下载所需的一个 TAR。请导入该版本发布附件中的 JS。保留 [二阶段订阅](STAGE2.md)。
 
 完整包使用 Mihomo v1.19.34。新版包含前序版本对 DoH 拨号积压、Fake-IP 热重载分配状态和 TLS 的修复。新模板固定 MetaCubeXD v1.278.1 静态发布资产。已有面板继续由设备的当前配置和本地 UI 目录管理。[Mihomo v1.19.34](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34) · [Mihomo v1.19.33](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.33) · [MetaCubeXD v1.278.1](https://github.com/MetaCubeX/metacubexd/releases/tag/v1.278.1)
 
@@ -39,7 +39,7 @@ MiCatty 依赖与资源开销维护版本，适用于满足兼容条件的 Andro
 
 配置应用把已校验的暂存文件直接移动到正式位置，前端复用应用回执。内核版本按可执行文件的元数据缓存，日志大小优先读文件元数据。新模板使用 `log-level: warning` 降低逐连接日志写盘。需要排查规则匹配时可临时用 `info`。
 
-完整包包含 Mihomo 可执行文件，脚本包用于轻量更新。两种包均校验大小和 SHA-256。在线下载直连失败后可尝试本机代理，并保留总共三次直连机会。
+完整包包含 Mihomo 可执行文件，升级包包含管理脚本及订阅工具。两种包均校验大小和 SHA-256。已运行的 MiCatty 优先通过 127.0.0.1:7892 下载，其他情况优先直连。只使用 GitHub 官方 Release 地址。连接、大小或哈希失败时尝试另一条路径，最多一次代理和三次直连。设备支持并发执行命令时会按已写入字节显示进度。
 
 双栈防火墙优先按表批量加载，保留原有规则顺序和系统的其他链。固件缺少或拒绝 `iptables-restore` 时改为逐条安装。健康检查核对 TCP/UDP 目标、策略路由和热点 `PREROUTING` 挂钩，避免仅剩空挂钩或孤立规则链时显示正常。这些改动主要影响部署和状态读取耗时。
 
@@ -57,10 +57,13 @@ MiCatty 依赖与资源开销维护版本，适用于满足兼容条件的 Andro
 
 ## 安装与升级
 
-1. 在 UFI-Tools 中停用旧 JS，导入发布页的 `mihomo-ufi-device-manager-beta2.6-rc2.4.1.js` 并刷新页面。
-2. 点击 MiCatty，选择从 GitHub 安装或使用本地包。使用本地包时，同时选择发布页的 `release-manifest.json` 和对应的安装包。
-3. 已安装设备保留“同时升级 Mihomo 内核”的勾选，使用 `*-arm64.tar` 完整包。仅升级管理脚本时取消勾选，使用 `*-upgrade.tar`。两种升级均沿用现有配置和开机自启设置。
-4. 全新安装使用 `*-arm64.tar` 完整包，安装后填写订阅或上传配置。
+1. 在 UFI-Tools 中停用旧 JS，导入本次预发布附件中的 `mihomo-ufi-device-manager-beta2.6-rc2.5.1.js`，刷新后点击 MiCatty。请使用可信来源的 JS。
+2. 全新安装使用完整包。已安装且内核为 v1.19.34 或更新版本时默认保留现有内核；旧版内核默认勾选换核。版本无法识别时保留当前内核，可手动改选。界面会同步显示文件名和大小。
+3. 在线点击“一键安装”或“一键升级”，立即下载、校验并执行。只有 GitHub 对应版本已发布且文件与本次 JS 的内嵌哈希一致时才可成功。安装期间请保持页面连接，升级可能短暂断网。
+4. 离线点击“选择本地 TAR”，选择一个同批次的安装包即开始安装。首次安装或换核选 *-arm64.tar。只更新管理组件选 *-upgrade.tar。无需上传 JSON。升级沿用现有配置和开机自启设置。
+5. 首次配置可选择普通订阅、二阶段订阅或上传 YAML。
+
+发布时请将同一次构建的 JS 与两个 TAR 一起提供。JS 直接校验包名、大小和 SHA-256。独立 release-manifest.json 仅用于工具兼容。TAR 内不再打包前端脚本。重新打包可能改变哈希，请勿混用不同构建的文件。
 
 ## 兼容边界与安全
 

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.MI_TEST_PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(__dirname, '..');
-const plugin = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
+const plugin = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), 'utf8');
 const ufi = fs.readFileSync(process.env.MI_TEST_UFI_UTILS, 'utf8');
 const section = (start, end) => {
   const a = ufi.indexOf(start), b = ufi.indexOf(end, a);
@@ -47,11 +47,26 @@ const helpers = section('let modalTimer = null', 'const debounce =')
         };
         const runShellWithRoot = async command => {
           window.__calls.push(command);
+          if (window.__installState !== undefined) {
+            if (command.includes(' status 2>/dev/null')) return {success:true,content:window.__installState};
+            if (command.startsWith('mktemp ')) return {success:true,content:'/data/local/tmp/mi-mihomo-rc251-package.fixture'};
+            if (command.includes('--output ')) {
+              const id = command.match(/__MI_FETCH_\\d+_\\d+__/)[0];
+              return {success:true,content:id+'=0:200'};
+            }
+            if (command.includes('STAGE=')) return {success:true,content:'__MI_RC2_INSTALL_EXIT__=1'};
+          }
           const marker = command.match(/__MI_BACKEND_EXIT_\\d+_\\d+__/);
-          let output = 'installed=1\\nconfigured=1\\nbackend=2.6-rc2.4.1\\ncontroller_port=9099\\ncontroller_address=0.0.0.0:9099\\nrunning=1\\n';
+          let output = 'installed=1\\nconfigured=1\\nbackend=2.6-rc2.5.1\\ncontroller_port=9099\\ncontroller_address=0.0.0.0:9099\\nrunning=1\\n';
           if (command.includes("'config-read'")) output = window.__config;
           else if (command.includes("'config-apply'")) {
             window.__config = window.__uploaded;
+            const stage = command.includes("'STAGE_TWO'") ? 'STAGE_TWO' : command.includes("'STAGE_CLEAR'") ? 'STAGE_CLEAR' : '';
+            if (stage) {
+              window.__config = window.__uploaded.replace('# MiCatty:stage2 group fixture\\n', '');
+              if (stage === 'STAGE_TWO') window.__config += '# MiCatty:stage2 group fixture\\n';
+              output += 'subscription_mode=' + stage + '\\nrelay_count=2\\nrelay_attempt=2\\nrule_count=2\\nhealth_confirmed=1\\nupload_sha256=' + await window.__hashText(window.__uploaded) + '\\n';
+            }
             output += 'config_sha256=' + await window.__hashText(window.__config) + '\\napply_mode=reload\\n';
           } else if (command.includes("'provider-status'")) output = '{"proxies":[{"name":"public-test-node"}]}';
           return {success:true,content:output+(marker ? '\\n'+marker[0]+'=0\\n' : '')};
@@ -101,6 +116,65 @@ const helpers = section('let modalTimer = null', 'const debounce =')
           await page.locator('#'+dialog).waitFor({state:'detached'});
           assert.equal(await page.locator('#'+entry).count(), 1);
         }
+      }
+      for (const mode of ['STAGE_TWO', 'STAGE_CLEAR', 'REFRESH_MAIN']) {
+        await page.locator('#mi_subscription').click();
+        const dialog = page.locator('#mi_subscription_dialog');
+        const box = dialog.locator('.mi-stage-two');
+        await box.waitFor({ state: 'visible' });
+        assert.equal(await box.isChecked(), mode === 'STAGE_CLEAR');
+        await box.setChecked(mode === 'STAGE_TWO');
+        await dialog.locator('.mi-subscription-input').fill('https://sub.example.invalid/new');
+        await dialog.locator('.mi-subscription-apply').click();
+        await dialog.locator('.mi-subscription-result').filter({hasText:'已加载 1 个节点'}).waitFor({timeout:5000});
+        const last = await page.evaluate(() => window.__calls.filter(s => s.includes("'config-apply'")).at(-1));
+        assert.ok(last.includes("'" + mode + "'"));
+        assert.ok(!last.includes('sub.example.invalid'));
+        await dialog.locator('.mi-subscription-cancel').click();
+        await dialog.waitFor({state:'detached'});
+      }
+      await page.evaluate(() => {
+        document.querySelector('#mi_mihomo_manager_v26')?.remove();
+        window.confirm = () => { throw new Error('unexpected second confirmation'); };
+      });
+      const manifest = JSON.parse(fs.readFileSync(path.join(root,'release-manifest.json'),'utf8'));
+      for (const [version, expectedCore] of [['',false],['v1.19.31',true],['v1.19.34',false]]) {
+        await page.evaluate(v => {
+          window.__calls = [];
+          window.__installState = v ? 'installed=1\nbackend=2.6-rc2.5\nrunning=1\nversion=Mihomo Meta '+v+' android arm64\n' : '';
+        }, version);
+        await page.locator('#mi_mihomo_manager_btn_v26').click();
+        const popup = page.locator('#mi_mihomo_installer_v26_rc251');
+        await popup.waitFor({state:'visible',timeout:4000});
+        const choice = popup.locator('.mi-install-update-core');
+        if (version) {
+          assert.equal(await choice.isChecked(),expectedCore);
+          await choice.setChecked(!expectedCore);
+          assert.ok((await popup.locator('.mi-install-filename').textContent()).includes(expectedCore?'upgrade.tar':'arm64.tar'));
+          await choice.setChecked(expectedCore);
+        } else assert.equal(await choice.count(),0);
+        const wanted = !version || expectedCore ? manifest.package : manifest.upgrade_package;
+        assert.ok((await popup.locator('.mi-install-filename').textContent()).includes(wanted.name));
+        assert.equal(await popup.locator('input[type=file]').getAttribute('multiple'),null);
+        assert.ok(await popup.evaluate(el=>el.scrollWidth <= el.clientWidth+1));
+        if (version === 'v1.19.34') {
+          await popup.locator('input[type=file]').setInputFiles(path.join(root,'dist',wanted.name));
+        } else {
+          await popup.locator('.mi-install-github').click();
+        }
+        await popup.locator('.mi-install-output').filter({hasText:'退出码 1'}).waitFor({timeout:5000});
+        const commands = await page.evaluate(()=>window.__calls);
+        assert.equal(commands.filter(c=>c.includes('STAGE=')).length,1);
+        assert.equal(commands.find(c=>c.includes('STAGE=')).includes('--update-core'),expectedCore);
+        const network = commands.filter(c=>c.includes('--output '));
+        if (version === 'v1.19.34') assert.equal(network.length,0);
+        else {
+          assert.equal(network.length,1);
+          assert.ok(network[0].includes(wanted.url));
+          assert.equal(network[0].includes('--proxy '),Boolean(version));
+        }
+        await popup.locator('button[id$="_close"]').click();
+        await popup.waitFor({state:'hidden'});
       }
       assert.deepEqual(errors, []);
       await page.close();

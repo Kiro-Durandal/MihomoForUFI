@@ -28,3 +28,12 @@ archive so that it is easy to inspect and download independently.
 The MIT License for this project's original files does not relicense Mihomo.
 Mihomo remains governed by the GNU GPL version 3. This project is not affiliated
 with or endorsed by MetaCubeX.
+
+## MiCatty subscription helper
+
+The standalone stage2 executable includes the Go standard library and
+golang.org/x/net/publicsuffix v0.65.0 (BSD), and go.yaml.in/yaml/v3 v3.0.6
+(MIT and Apache-2.0). See bootstrap/licenses for license texts and notices.
+The Public Suffix List data uses MPL 2.0. The corresponding source is available
+at https://github.com/publicsuffix/list/tree/d6c92f1bbb7433e5db7b8405c25d4035fb8ff376
+and the license at https://mozilla.org/MPL/2.0/.

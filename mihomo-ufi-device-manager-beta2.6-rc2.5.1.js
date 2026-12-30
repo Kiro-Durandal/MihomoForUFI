@@ -1,18 +1,17 @@
 //<script>
-// Mihomo UFI-Tools Device Manager Beta 2.6-RC2.4.1
+// Mihomo UFI-Tools Device Manager Beta 2.6-RC2.5.1
 // Official-style manager button + persistent collapsible MetaCubeXD dock.
 // No shell calls on page load. The dock releases MetaCubeXD when folded.
 // All write operations are delegated to a fixed-action backend with a global lock.
 (async () => {
   'use strict';
 
-  const PLUGIN_VERSION = '2.6-RC2.4.1';
-  const BACKEND_VERSION = '2.6-rc2.4.1';
-  const RELEASE_TAG = 'v2.6-rc2.4.1';
+  const PLUGIN_VERSION = '2.6-RC2.5.1';
+  const BACKEND_VERSION = '2.6-rc2.5.1';
+  const RELEASE_TAG = 'v2.6-rc2.5.1';
   const BACKEND = '/data/f50-mihomo/scripts/ufi-backend.sh';
-  // The GitHub installer requires this repository to be public and the tag to
-  // be immutable. The local-package installer remains available without GitHub.
-  const INSTALL_MANIFEST_URL = 'https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/v2.6-rc2.4.1/release-manifest.json';
+  // Generated after the two TARs are finalized.
+  const EMBEDDED_RELEASE = {"schema":1,"version":"2.6-RC2.5.1","core":"v1.19.34","package":{"name":"Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1-arm64.tar","root_dir":"Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1","url":"https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.5.1/Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1-arm64.tar","sha256":"0001e2ea5bd2a55c4e86a924e8543a74f3111b302a710cf2c47caf43c3293c7f","bytes":24164864},"upgrade_package":{"name":"Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1-upgrade.tar","root_dir":"Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1","url":"https://github.com/Kiro-Durandal/MihomoForUFI/releases/download/v2.6-rc2.5.1/Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1-upgrade.tar","sha256":"20f4310d89f7949b0b543f1f00a3c853afbe7d745d358a27e7e95c2d34b72e09","bytes":2367488}};
   const DEVICE_LOCAL_PROXY = 'http://127.0.0.1:7892';
   const MAX_RELEASE_BYTES = 128 * 1024 * 1024;
   const MODAL_NAME = 'mi_mihomo_manager_v26';
@@ -144,12 +143,12 @@
     if (manifest.schema !== 1 || manifest.version !== PLUGIN_VERSION) {
       throw new Error(`发布清单与插件版本不匹配（需要 ${PLUGIN_VERSION}）`);
     }
-    if (manifest.published !== true) throw new Error('发布清单尚未标记为可发布');
+
     const pkg = manifest.package || {};
     let packageUrl;
     try { packageUrl = new URL(String(pkg.url || '')); }
     catch (_) { throw new Error('发布包 URL 无效'); }
-    if (packageUrl.protocol !== 'https:' || packageUrl.hostname !== 'github.com') {
+    if (packageUrl.protocol !== 'https:' || packageUrl.host !== 'github.com') {
       throw new Error('发布包必须使用 GitHub HTTPS Release URL');
     }
     if (!packageUrl.pathname.includes(`/releases/download/${RELEASE_TAG}/`)) {
@@ -169,7 +168,7 @@
     return {
       schema: 1,
       version: manifest.version,
-      published: true,
+      core: manifest.core,
       ...(manifest.upgrade_package ? { upgrade_package: validateReleaseManifest({ ...manifest, package: manifest.upgrade_package, upgrade_package: undefined }).package } : {}),
       package: {
         url: String(pkg.url),
@@ -184,89 +183,79 @@
   const selectInstallPackage = (manifest, upgrading) =>
     upgrading && manifest.upgrade_package ? { ...manifest, package: manifest.upgrade_package } : manifest;
 
-  const readManifestFile = async (file) => {
-    if (!file || file.size <= 0 || file.size > 64 * 1024) throw new Error('本地发布清单无效');
-    let parsed;
-    try { parsed = JSON.parse(await file.text()); }
-    catch (_) { throw new Error('本地发布清单不是有效 JSON'); }
-    return validateReleaseManifest(parsed);
+  const coreVersion = (line) => String(line || '').match(/\bv?(\d+\.\d+\.\d+)\b/i)?.[1] || '';
+  const recommendCore = (current, target) => {
+    const before = coreVersion(current), after = coreVersion(target);
+    if (!before || !after) return false;
+    const parts = before.split('.').map(Number);
+    for (const [i, version] of after.split('.').map(Number).entries()) {
+      if (parts[i] !== version) return parts[i] < version;
+    }
+    return false;
   };
 
-  const fetchReleaseManifest = async () => {
-    if (!/^https:\/\//.test(INSTALL_MANIFEST_URL) || INSTALL_MANIFEST_URL.includes('__')) {
-      throw new Error('RC2.4.1 尚未填写 GitHub 发布清单地址；请先完成发布配置，或使用本地完整包');
-    }
-    const source = new URL(INSTALL_MANIFEST_URL);
-    if (source.hostname !== 'raw.githubusercontent.com' || !source.pathname.includes(`/${RELEASE_TAG}/`)) {
-      throw new Error(`发布清单必须来自 raw.githubusercontent.com 的不可变标签 ${RELEASE_TAG}`);
-    }
-    // The UFI-Tools WebView may block cross-origin fetch even when the 设备 can
-    // reach GitHub. Fetch on the device; use its local mixed listener only if
-    // the direct request fails, so a running proxy is not required.
-    const command = String.raw`
+  // A progress read may finish after curl. Discard it on completion or retry.
+  const downloadRelease = async (pkg, path, proxyFirst, onProgress) => {
+    const curl = '/data/data/com.minikano.f50_sms/files/curl';
+    const routes = proxyFirst ? [true, false, false, false] : [false, true, false, false];
+    const failures = [];
+    for (const [index, viaProxy] of routes.entries()) {
+      const route = viaProxy ? `--proxy ${shellQuote(DEVICE_LOCAL_PROXY)} --noproxy ''` : "--noproxy '*'";
+      const label = viaProxy ? '本机代理 7892' : '直连';
+      const title = `GitHub · ${label}（${index + 1}/${routes.length}）`;
+      const marker = `__MI_FETCH_${Date.now()}_${++backendCallSequence}__`;
+      const command = String.raw`
 exec 2>&1
-CURL=/data/data/com.minikano.f50_sms/files/curl
-[ -x "$CURL" ] || { echo 'ERROR: 设备缺少 UFI-Tools curl' >&2; exit 1; }
-MANIFEST=$(mktemp /data/local/tmp/mi-mihomo-rc241-manifest.XXXXXX) || exit 1
-trap 'rm -f "$MANIFEST"' EXIT
-DOWNLOADED=0
-ATTEMPT=1
-while [ "$ATTEMPT" -le 3 ]; do
-  if "$CURL" --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --noproxy '*' --connect-timeout 8 --max-time 15 \
-    --output "$MANIFEST" ${shellQuote(INSTALL_MANIFEST_URL)}; then
-    echo "INFO: 发布清单由设备直连获取（第 $ATTEMPT 次）"
-    DOWNLOADED=1
-    break
+P=${shellQuote(path)}
+: > "$P" || exit 1
+code=$(${shellQuote(curl)} -q --fail --silent --location --proto '=https' --proto-redir '=https' --tlsv1.2 ${route} --connect-timeout 10 --max-time 240 --speed-limit 1024 --speed-time 25 --max-filesize ${pkg.bytes} --output "$P" -w '%{http_code}' ${shellQuote(pkg.url)})
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  bytes=$(stat -c %s "$P" 2>/dev/null || wc -c < "$P")
+  if [ "$bytes" != ${pkg.bytes} ]; then rc=101
+  else
+    if command -v sha256sum >/dev/null 2>&1; then hash=$(sha256sum < "$P")
+    else hash=$(toybox sha256sum < "$P"); fi
+    [ "$(printf '%s' "$hash" | awk '{print $1}')" = '${pkg.sha256}' ] || rc=102
   fi
-  if [ "$ATTEMPT" -eq 1 ]; then
-    if "$CURL" --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-      --proxy ${shellQuote(DEVICE_LOCAL_PROXY)} --noproxy '' --connect-timeout 5 --max-time 20 \
-      --output "$MANIFEST" ${shellQuote(INSTALL_MANIFEST_URL)}; then
-      echo 'INFO: 发布清单经设备本机代理获取'
-      DOWNLOADED=1
-      break
-    fi
-  fi
-  ATTEMPT=$((ATTEMPT + 1))
-  [ "$ATTEMPT" -le 3 ] && sleep 2
-done
-if [ "$DOWNLOADED" -eq 0 ]; then
-  echo 'ERROR: 设备 直连重试三次且本机代理不可用；初装可改用本地完整包' >&2
-  exit 1
 fi
-[ -s "$MANIFEST" ] && [ "$(wc -c < "$MANIFEST")" -le 65536 ] || {
-  echo 'ERROR: 发布清单为空或超过 64 KB' >&2
-  exit 1
-}
-printf '__MI_MANIFEST_BEGIN__\n'
-cat "$MANIFEST"
-printf '\n__MI_MANIFEST_END__\n'
+printf '\n${marker}=%s:%s\n' "$rc" "$code"
 `;
-    const result = await runShellWithRoot(command, 80000);
-    const output = String(result?.content || '').replace(/\r\n/g, '\n');
-    const begin = '__MI_MANIFEST_BEGIN__\n';
-    const end = '\n__MI_MANIFEST_END__';
-    const start = output.indexOf(begin);
-    const finish = start < 0 ? -1 : output.indexOf(end, start + begin.length);
-    if (!result?.success || start < 0 || finish < 0) {
-      const detail = redactInstallOutput(output.slice(-1200)).trim();
-      throw new Error(`设备下载发布清单失败。${detail ? `\n${detail}` : '设备未返回诊断输出'}`);
+      let done = false, timer;
+      const progress = async () => {
+        try {
+          const status = await runShellWithRoot(`stat -c %s ${shellQuote(path)} 2>/dev/null`, 4500);
+          const bytes = Number(String(status?.content || '').trim());
+          if (!done && status?.success && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= pkg.bytes) {
+            const percent = Math.min(99, Math.floor(bytes * 100 / pkg.bytes));
+            onProgress(`${title} · ${percent}%\n${formatBytes(bytes)} / ${formatBytes(pkg.bytes)}`, percent);
+          }
+        } catch (_) { /* progress is optional, curl exit and hash are mandatory */ }
+        if (!done) timer = setTimeout(progress, 1500);
+      };
+      onProgress(`${title} · 正在下载 ${formatBytes(pkg.bytes)}……`, 0);
+      timer = setTimeout(progress, 1200);
+      let response;
+      try { response = await runShellWithRoot(command, 270000); }
+      finally { done = true; clearTimeout(timer); }
+      const receipt = String(response?.content || '').match(new RegExp(`${marker}=(\\d+):(\\d*)\\s*$`));
+      if (!response?.success || !receipt) throw new Error('未收到设备下载回执，已停止安装。请检查设备连接和 UFI curl。');
+      const [, rc, http] = receipt;
+      if (rc === '0') {
+        onProgress(`${title} · 已完成下载并核对 SHA-256`, 100);
+        return;
+      }
+      const reason = rc === '101' ? '大小不一致' : rc === '102' ? 'SHA-256 不一致'
+        : rc === '22' ? `HTTP ${http}` : `curl ${rc}`;
+      failures.push(`${label}：${reason}`);
+      if (http === '404' && index >= 1) break;
+      if (index >= 1 && index + 1 < routes.length) await new Promise(resolve => setTimeout(resolve, 1000));
     }
-    let parsed;
-    try { parsed = JSON.parse(output.slice(start + begin.length, finish)); }
-    catch (_) { throw new Error('设备 下载的发布清单不是有效 JSON'); }
-    const manifest = validateReleaseManifest(parsed);
-    const sourceParts = source.pathname.split('/').filter(Boolean);
-    const packageUrl = new URL(manifest.package.url);
-    const expectedPrefix = `/${sourceParts[0]}/${sourceParts[1]}/releases/download/${RELEASE_TAG}/`;
-    if (sourceParts.length < 4 || !packageUrl.pathname.startsWith(expectedPrefix)) {
-      throw new Error('发布清单与安装包不属于同一个 GitHub 仓库或标签');
-    }
-    return manifest;
+    const hint = failures.some(x => x.includes('404')) ? '请检查该版本是否已发布。' : '';
+    throw new Error(`未获取到通过校验的 GitHub 安装包。${hint}可改选本地 ${pkg.name}。\n${failures.join('\n')}`);
   };
 
-  const runReleaseInstaller = async (manifest, packageFile = null, onProgress = () => {}, updateCore = false) => {
+  const runReleaseInstaller = async (manifest, packageFile = null, onProgress = () => {}, updateCore = false, proxyFirst = false) => {
     if (packageFile) {
       if (packageFile.name !== manifest.package.name) throw new Error('发布包文件名与清单不一致');
       if (packageFile.size !== manifest.package.bytes) throw new Error('发布包大小与清单不一致');
@@ -276,51 +265,18 @@ printf '\n__MI_MANIFEST_END__\n'
     const transferStarted = Date.now();
     try {
       if (packageFile) {
-        onProgress('正在将本地完整包上传到 设备……');
+        onProgress('正在上传本地安装包……');
         packagePath = await uploadFileToUfi(packageFile);
       } else {
         const allocated = await runShellWithRoot(
-          'mktemp /data/local/tmp/mi-mihomo-rc241-package.XXXXXX', 15000,
+          'mktemp /data/local/tmp/mi-mihomo-rc251-package.XXXXXX', 15000,
         );
-        const pathMatch = String(allocated?.content || '').match(/(?:^|\n)(\/data\/local\/tmp\/mi-mihomo-rc241-package\.[A-Za-z0-9._-]+)(?:\r?\n|$)/);
+        const pathMatch = String(allocated?.content || '').match(/(?:^|\n)(\/data\/local\/tmp\/mi-mihomo-rc251-package\.[A-Za-z0-9._-]+)(?:\r?\n|$)/);
         if (!allocated?.success || !pathMatch) {
           throw new Error(`设备无法创建临时下载文件：${redactInstallOutput(allocated?.content || '无输出')}`);
         }
         packagePath = pathMatch[1];
-        const curl = '/data/data/com.minikano.f50_sms/files/curl';
-        const download = async (useProxy, attempt) => {
-          onProgress(useProxy ? '设备直连失败，正在通过本机 7892 代理下载……'
-            : `设备直连下载发布包（第 ${attempt}/3 次）……`);
-          const route = useProxy ? `--proxy ${shellQuote(DEVICE_LOCAL_PROXY)} --noproxy ''` : `--noproxy '*'`;
-          const marker = `__MI_DOWNLOAD_EXIT_${Date.now()}_${++backendCallSequence}__`;
-          const command = `exec 2>&1\n[ -x ${shellQuote(curl)} ] || { echo 'ERROR: 设备缺少 UFI-Tools curl'; exit 1; }\n${shellQuote(curl)} --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 ${route} --connect-timeout 12 --max-time 240 --speed-limit 1024 --speed-time 30 --output ${shellQuote(packagePath)} ${shellQuote(manifest.package.url)}; mi_download_rc=$?; printf '\\n${marker}=%s\\n' "$mi_download_rc"`;
-          const result = await runShellWithRoot(command, 270000);
-          const receipt = String(result?.content || '').match(new RegExp(`${marker}=(\\d+)\\s*$`));
-          return { ok: Boolean(result?.success && receipt && receipt[1] === '0'), detail: String(result?.content || '').trim() };
-        };
-        let downloaded = false;
-        let lastFailure = '';
-        const firstDirect = await download(false, 1);
-        downloaded = firstDirect.ok;
-        if (!downloaded) {
-          lastFailure = firstDirect.detail;
-          // On an installed device 7892 may already work; try it after one
-          // failed direct transfer instead of spending two more long timeouts.
-          // Fresh installations still get all three direct attempts.
-          const proxyResult = await download(true, 1);
-          downloaded = proxyResult.ok;
-          if (!downloaded) lastFailure = proxyResult.detail || lastFailure;
-        }
-        if (!downloaded) {
-          for (let attempt = 2; attempt <= 3; attempt++) {
-            const result = await download(false, attempt);
-            if (result.ok) { downloaded = true; break; }
-            lastFailure = result.detail || lastFailure;
-          }
-        }
-        if (!downloaded) {
-          throw new Error(`设备 直连三次及本机代理均无法下载发布包。${lastFailure ? `\n${redactInstallOutput(lastFailure.slice(-800))}` : ''}\n初装可改用本地完整包。`);
-        }
+        await downloadRelease(manifest.package, packagePath, proxyFirst, onProgress);
       }
       const transferSeconds = ((Date.now() - transferStarted) / 1000).toFixed(1);
       onProgress(`发布包已取得（传输 ${transferSeconds} 秒）；正在校验大小与 SHA-256 并安装……`);
@@ -328,7 +284,7 @@ printf '\n__MI_MANIFEST_END__\n'
       const command = String.raw`
 exec 2>&1
 PACKAGE=${shellQuote(packagePath)}
-STAGE=/data/local/tmp/mi-mihomo-rc241-install-$$
+STAGE=/data/local/tmp/mi-mihomo-rc251-install-$$
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -369,7 +325,7 @@ printf '%s\n' "$DETAILS" | awk '$1 ~ /^[lh]/ { bad=1 } END { exit bad ? 1 : 0 }'
 archive -xf "$PACKAGE" -C "$STAGE" || exit 1
 [ -z "$(find "$STAGE" -type l -print -quit 2>/dev/null)" ] || { echo 'ERROR: 解包结果包含符号链接' >&2; exit 1; }
 [ -f "$STAGE/$ROOT_DIR/install.sh" ] || { echo 'ERROR: 发布包缺少 install.sh' >&2; exit 1; }
-printf 'RC2.4.1 发布包已校验并解包；开始执行 install.sh\n'
+printf 'RC2.5.1 发布包已校验并解包；开始执行 install.sh\n'
 sh "$STAGE/$ROOT_DIR/install.sh" ${updateCore ? '--update-core' : ''}
 INSTALL_EXIT=$?
 printf '\n__MI_RC2_INSTALL_EXIT__=%s\n' "$INSTALL_EXIT"
@@ -381,7 +337,7 @@ exit "$INSTALL_EXIT"
       const installOutput = rawOutput.replace(/(?:^|\n)__MI_RC2_INSTALL_EXIT__=\d+(?:\r?\n|$)/, '\n').trim();
       if (!result?.success || !exitMatch || exitMatch[1] !== '0') {
         const exitDetail = exitMatch ? `退出码 ${exitMatch[1]}` : '未到达安装完成标记';
-        throw new Error(`RC2.4.1 安装未完成（${exitDetail}）。\n${installOutput || '设备未返回安装输出'}`);
+        throw new Error(`RC2.5.1 安装未完成（${exitDetail}）。\n${installOutput || '设备未返回安装输出'}`);
       }
       const installSeconds = ((Date.now() - installStarted) / 1000).toFixed(1);
       return `${installOutput}\n耗时：发布包传输 ${transferSeconds} 秒；校验与安装 ${installSeconds} 秒。`;
@@ -870,7 +826,7 @@ exit "$INSTALL_EXIT"
     if (toast) createToast('状态已刷新', 'green');
   };
 
-  const applyConfigFile = async (file, onProgress = () => {}, refreshCard = true, refreshMain = false, expectedOldHash = '') => {
+  const applyConfigFile = async (file, onProgress = () => {}, refreshCard = true, refreshMain = false, expectedOldHash = '', subscriptionMode = '') => {
     if (!file) return;
     if (file.size <= 0) throw new Error('配置文件为空');
     if (file.size > 3 * 1024 * 1024) throw new Error('配置文件不能超过 3 MB');
@@ -882,13 +838,24 @@ exit "$INSTALL_EXIT"
     const uploadSeconds = ((Date.now() - uploadStarted) / 1000).toFixed(1);
     onProgress(`上传完成（${uploadSeconds} 秒）；正在校验配置、启动 Mihomo、必要时刷新 main 并检查双栈……`);
     const applyStarted = Date.now();
-    const output = await runBackend('config-apply', [uploadedPath, refreshMain ? 'REFRESH_MAIN' : 'AUTO_REFRESH_MAIN', expectedHash, expectedOldHash], 240000).catch(async (error) => {
+    if (subscriptionMode === 'STAGE_TWO') onProgress('正在直连获取引导节点，随后逐个尝试中转、校验真实节点并应用配置，可能需要几分钟……');
+    const option = subscriptionMode || (refreshMain ? 'REFRESH_MAIN' : 'AUTO_REFRESH_MAIN');
+    const output = await runBackend('config-apply', [uploadedPath, option, expectedHash, expectedOldHash], subscriptionMode ? 300000 : 240000).catch(async (error) => {
       try { await runShellWithRoot(`rm -f ${shellQuote(uploadedPath)}`, 15000); } catch (_) {}
       throw error;
     });
     const receipt = parseKeyValue(output);
-    if (receipt.config_sha256 !== expectedHash) {
-      throw new Error('后端未确认正式配置与上传文件一致；请确认已配套升级 RC2.4.1 前后端，勿将此提示视为成功');
+    if (subscriptionMode) {
+      if (receipt.upload_sha256 !== expectedHash || receipt.subscription_mode !== subscriptionMode ||
+          !/^[a-f0-9]{64}$/.test(receipt.config_sha256 || '') || receipt.health_confirmed !== '1') {
+        throw new Error('未收到配套后端的订阅校验回执，请刷新确认。');
+      }
+      const saved = await runBackend('config-read', [], 30000);
+      if (await configFileSha256(new File([saved], configFilename())) !== receipt.config_sha256) {
+        throw new Error('正式配置与订阅回执不一致，请刷新确认。');
+      }
+    } else if (receipt.config_sha256 !== expectedHash) {
+      throw new Error('后端未确认正式配置与上传文件一致；请确认已配套升级 RC2.5.1 前后端，勿将此提示视为成功');
     }
     const applySeconds = ((Date.now() - applyStarted) / 1000).toFixed(1);
     if (refreshCard) await refreshStatus(false, { ...currentState, ...receipt });
@@ -998,20 +965,25 @@ exit "$INSTALL_EXIT"
   };
 
   const openSubscriptionManager = async () => {
-    const initial = await runBackend('config-read', [], 30000);
+    let initial = await runBackend('config-read', [], 30000);
     const location = findMainProviderUrl(initial);
-    const pending = location.currentUrl === '__SUBSCRIPTION_URL__';
+    let pending = location.currentUrl === '__SUBSCRIPTION_URL__';
+    let managed = /^# MiCatty:stage2 group /m.test(initial);
     document.getElementById('mi_subscription_dialog')?.remove();
     let saving = false;
     const dialog = createModal({
       name: 'mi_subscription_dialog', title: pending ? '首次配置：填写订阅链接' : '更换订阅链接', maxWidth: '720px', showConfirm: false,
       onClose: () => { if (!saving) closeSubscription(); return false; },
-      content: `<div style="font-size:.66rem;margin-bottom:8px">只修改 main.url。保存后自动拉取节点；填写原链接也可重新拉取。</div>
+      content: `<div style="font-size:.66rem;margin-bottom:8px">普通订阅只更新链接。原链接也可重新拉取。</div>
         <input class="mi-subscription-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://…" style="box-sizing:border-box;width:100%;padding:8px">
+        <label style="display:flex;align-items:center;gap:6px;margin:12px 0 4px"><input type="checkbox" class="mi-stage-two">启用二阶段订阅</label>
+        <div style="font-size:.68rem;line-height:1.6">仅用于可信机场。先直连获取引导节点，再经节点拉取真实订阅。会添加可见的“订阅更新”组及全局订阅域名和单 IP 规则。取消勾选并保存可移除自动生成的内容。</div>
         <div class="mi-subscription-result" role="status" style="white-space:pre-wrap;font-size:.66rem;margin:10px 0"></div>
         <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn mi-subscription-cancel">取消</button><button class="btn mi-subscription-apply">保存并应用</button></div>` });
     if (!dialog) throw new Error('无法创建订阅窗口');
     const input = dialog.el.querySelector('.mi-subscription-input');
+    const two = dialog.el.querySelector('.mi-stage-two');
+    two.checked = managed;
     const apply = dialog.el.querySelector('.mi-subscription-apply');
     const cancel = dialog.el.querySelector('.mi-subscription-cancel');
     const result = dialog.el.querySelector('.mi-subscription-result');
@@ -1023,20 +995,27 @@ exit "$INSTALL_EXIT"
       try {
         url = validateSubscriptionUrl(input.value);
         if (pending && new URL(url).protocol !== 'https:') throw new Error('首次配置只接受 HTTPS 订阅链接');
-        saving = true; apply.disabled = cancel.disabled = true; setBusy(true, '正在应用订阅……');
+        if (two.checked && new URL(url).protocol !== 'https:') throw new Error('二阶段订阅只接受 HTTPS 链接');
+        const mode = two.checked ? 'STAGE_TWO' : managed ? 'STAGE_CLEAR' : '';
+        saving = true; two.disabled = input.disabled = apply.disabled = cancel.disabled = true; setBusy(true, '正在应用订阅……');
         const current = await runBackend('config-read', [], 30000);
         const oldHash = await configFileSha256(new File([current], configFilename()));
+        if (current !== initial) throw new Error('配置已变化，请重新打开订阅窗口。');
         const edited = replaceMainProviderUrl(current, url);
         const applied = await applyConfigFile(new File([edited], configFilename(), { type: 'text/yaml' }),
-          (message) => { result.textContent = message; }, true, true, oldHash);
+          (message) => { result.textContent = message; }, true, true, oldHash, mode);
+        initial = await runBackend('config-read', [], 30000);
+        pending = false;
+        managed = two.checked;
         // The backend has already confirmed current URL refresh + dual-stack
         // health. Only one additional request is needed for the node count.
         const provider = await readProviderSummary();
         if (provider.count < 1) throw new Error('配置已应用，但 main 没有可用节点；请检查订阅与 Mihomo 日志');
-        result.textContent = `订阅已从新链接拉取，main 已加载 ${provider.count} 个节点。上传 ${applied.uploadSeconds} 秒，应用 ${applied.applySeconds} 秒。`;
+        const summary = two.checked ? `二阶段成功，识别 ${applied.receipt.relay_count} 个引导节点、${applied.receipt.rule_count} 条规则，第 ${applied.receipt.relay_attempt} 次中转成功。` : '订阅已更新。';
+        result.textContent = summary + `main 已加载 ${provider.count} 个节点。上传 ${applied.uploadSeconds} 秒，应用 ${applied.applySeconds} 秒。`;
         createToast('订阅已更新，节点已加载', 'green');
       } catch (error) { result.textContent = redactInstallOutput(error.message || String(error), url); }
-      finally { saving = false; apply.disabled = cancel.disabled = false; setBusy(false); }
+      finally { saving = false; two.disabled = input.disabled = apply.disabled = cancel.disabled = false; setBusy(false); }
     };
   };
 
@@ -1055,70 +1034,90 @@ exit "$INSTALL_EXIT"
 
   const openInstaller = async () => {
     const upgrading = await hasCompleteInstall();
-    const name = 'mi_mihomo_installer_v26_rc241';
+    const state = lastBackendState || {};
+    const release = validateReleaseManifest(EMBEDDED_RELEASE);
+    const current = coreVersion(state.version);
+    const name = 'mi_mihomo_installer_v26_rc251';
+    const action = upgrading ? '升级' : '安装';
+    const recommended = upgrading && recommendCore(state.version, release.core);
     document.getElementById(name)?.remove();
-    const created = createModal({
-      name,
-      title: `Mihomo ${upgrading ? '升级' : '首次安装'} ${PLUGIN_VERSION}`,
-      maxWidth: '760px',
-      showConfirm: false,
-      onClose: () => !installing,
-      content: `
-        <div style="padding:10px;border-radius:9px;background:rgba(255,180,0,.12);font-size:.68rem;line-height:1.7">
-          ${upgrading
-            ? '检测到现有安装。升级沿用 <code>config.yaml</code>，可选择同时更新内核。'
-            : `先安装后端与配置模板。随后填写订阅链接并校验配置，成功后启动双栈 TProxy、开启开机自启。`}
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
-          <button class="mi-install-github">从 GitHub 安装</button>
-          <button class="mi-install-local">使用本地安装包</button>
-          <input class="mi-install-files" type="file" multiple accept=".json,.tar,application/json,application/x-tar" style="display:none">
-        </div>
-        ${upgrading ? '<label><input class="mi-install-update-core" type="checkbox" checked> 同时升级 Mihomo 内核（需完整 arm64 包）</label>' : ''}
-        <div style="font-size:.61rem;opacity:.7;line-height:1.65;margin-top:8px">
-          本地安装需同时选择 <code>release-manifest.json</code> 和清单指定的 <code>.tar</code> 文件。发布包会先核对大小和 SHA-256，再执行其中的 <code>install.sh</code>。
-          已安装设备可用 <code>upgrade.tar</code> 脚本包；全新安装需 <code>arm64.tar</code> 完整包。
-        </div>
-        <pre class="mi-install-output" style="display:none;box-sizing:border-box;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin-top:10px;padding:10px;border-radius:8px;background:#111;color:#ddd;font-size:.62rem"></pre>`,
-    });
-    if (!created) throw new Error('无法创建首次安装窗口');
-    const githubButton = created.el.querySelector('.mi-install-github');
-    const localButton = created.el.querySelector('.mi-install-local');
-    const filesInput = created.el.querySelector('.mi-install-files');
-    const updateCoreBox = created.el.querySelector('.mi-install-update-core');
-    const output = created.el.querySelector('.mi-install-output');
     let installing = false;
-
+    const created = createModal({
+      name, title: `MiCatty · ${upgrading ? '版本升级' : '首次安装'}`, maxWidth: '560px',
+      showConfirm: false, onClose: () => !installing,
+      content: `
+        <div style="font-size:.74rem;line-height:1.7">
+          <div>管理器　${upgrading ? escapeHtml(state.backend || '旧版本') + ' → ' : ''}${PLUGIN_VERSION}</div>
+          <div class="mi-install-core"></div>
+          <div class="mi-install-size" style="font-weight:600"></div>
+          ${upgrading ? `<label style="display:flex;align-items:center;gap:6px;margin-top:8px">
+            <input class="mi-install-update-core" type="checkbox" ${recommended ? 'checked' : ''}>
+            同时安装 Mihomo ${release.core}${recommended ? '（推荐）' : ''}</label>` : ''}
+          <div style="font-size:.66rem;opacity:.8;margin:8px 0">
+            ${upgrading ? '保留现有配置，升级期间网络可能短暂中断。' : '安装后填写订阅，成功应用后启动代理并开启自启。'}
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button class="mi-install-github" type="button">一键${action} · GitHub</button>
+          <button class="mi-install-local" type="button">选择本地 TAR</button>
+          <input class="mi-install-files" type="file" accept=".tar,application/x-tar,application/octet-stream" style="display:none">
+        </div>
+        <div class="mi-install-filename" style="font-size:.62rem;opacity:.78;overflow-wrap:anywhere;margin-top:8px"></div>
+        <progress hidden class="mi-install-progress" aria-label="安装包下载进度" max="100" style="width:100%;margin-top:10px"></progress>
+        <pre class="mi-install-output" role="status" style="display:none;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;margin-top:10px;padding:10px;border-radius:8px;background:#111;color:#ddd;font-size:.64rem"></pre>`,
+    });
+    if (!created) throw new Error('无法创建安装窗口');
+    const find = (key) => created.el.querySelector('.mi-install-' + key);
+    const githubButton = find('github'), localButton = find('local'), filesInput = find('files');
+    const updateCoreBox = find('update-core'), output = find('output'), bar = find('progress');
+    const selection = () => selectInstallPackage(release, upgrading && !updateCoreBox?.checked);
+    const renderPlan = () => {
+      const pkg = selection().package;
+      const old = current ? 'v' + current : '版本未知';
+      const replace = Boolean(updateCoreBox?.checked);
+      find('core').textContent = '内核　' + (!upgrading ? release.core : replace ? old + ' → ' + release.core : old + '（保留）');
+      find('size').textContent = (upgrading && !replace ? '轻量升级包' : '完整安装包') + ' · ' + formatBytes(pkg.bytes);
+      find('filename').textContent = '离线只需选择 ' + pkg.name;
+      output.style.display = 'none';
+    };
+    if (updateCoreBox) updateCoreBox.onchange = renderPlan;
+    renderPlan();
     const setInstalling = (value, message = '') => {
       installing = value;
-      githubButton.disabled = value;
-      localButton.disabled = value;
+      githubButton.disabled = localButton.disabled = filesInput.disabled = value;
       if (updateCoreBox) updateCoreBox.disabled = value;
+      bar.hidden = true;
       if (message) {
         output.style.display = 'block';
         output.textContent = message;
       }
     };
-
-    const install = async (manifest, packageFile, updateCore) => {
+    const install = async (packageFile) => {
       if (installing) return;
-      const action = updateCore ? '升级脚本和 Mihomo 内核' : upgrading ? '升级脚本' : '安装 Mihomo';
-      if (!confirm(`确定${action}（${PLUGIN_VERSION}）吗？期间网络可能短暂中断。`)) return;
+      const updateCore = Boolean(updateCoreBox?.checked);
+      let manifest = selection();
+      if (packageFile && upgrading && !updateCore && packageFile.name === release.package.name) manifest = release;
+      if (packageFile && packageFile.name !== manifest.package.name) {
+        setInstalling(false, `请选择 ${manifest.package.name}。${updateCore ? '仅升级管理组件时可取消换核。' : ''}`);
+        return;
+      }
       setInstalling(true, '正在获取、校验并执行安装包，请勿关闭 UFI-Tools……');
       const started = Date.now();
       try {
-        const text = await runReleaseInstaller(manifest, packageFile, (message) => {
+        const text = await runReleaseInstaller(manifest, packageFile, (message, percent) => {
+          bar.hidden = !Number.isFinite(percent);
+          if (!bar.hidden) bar.value = percent;
           output.textContent = `${message}\n请勿关闭窗口。`;
-        }, updateCore);
+        }, updateCore, upgrading && state.running === '1');
         const safeText = redactInstallOutput(text);
         output.textContent = `${safeText || '安装命令已完成。'}\n总耗时 ${((Date.now() - started) / 1000).toFixed(1)} 秒。`;
         const installed = await ensureBackend();
         if (!installed.ready) {
-          throw new Error(`安装脚本返回成功，但未检测到 RC2.4.1 后端。\n\n安装输出：\n${safeText || '设备未返回安装输出'}`);
+          throw new Error(`安装脚本返回成功，但未检测到 RC2.5.1 后端。\n\n安装输出：\n${safeText || '设备未返回安装输出'}`);
         }
         const waitingForSubscription = installed.state.configured === '0';
         createToast(waitingForSubscription ? '后端已就绪，请填写订阅链接'
-          : 'Mihomo RC2.4.1 升级完成', 'green', 7000);
+          : 'Mihomo RC2.5.1 升级完成', 'green', 7000);
         setInstalling(false);
         closeModal(created.id);
         await openManager(installed.output);
@@ -1134,53 +1133,13 @@ exit "$INSTALL_EXIT"
       }
     };
 
-    githubButton.onclick = async () => {
-      if (installing) return;
-      const updateCore = Boolean(updateCoreBox?.checked);
-      try {
-        setInstalling(true, '正在读取 GitHub 发布清单……');
-        const manifest = selectInstallPackage(await fetchReleaseManifest(), upgrading && !updateCore);
-        output.textContent = `设备将下载 ${manifest.package.name}（${formatBytes(manifest.package.bytes)}）并校验 SHA-256……`;
-        setInstalling(false);
-        await install(manifest, null, updateCore);
-      } catch (error) {
-        console.error(error);
-        output.style.display = 'block';
-        output.textContent = error.message || String(error);
-        createToast(error.message || String(error), 'red', 8000);
-        setInstalling(false);
-      }
-    };
-
-    localButton.onclick = () => {
-      if (!installing) filesInput.click();
-    };
-    filesInput.onchange = async () => {
-      const files = [...(filesInput.files || [])];
+    githubButton.onclick = () => install(null);
+    localButton.onclick = () => { if (!installing) filesInput.click(); };
+    filesInput.onchange = () => {
+      const file = filesInput.files?.[0];
       filesInput.value = '';
-      if (!files.length) return;
-      const updateCore = Boolean(updateCoreBox?.checked);
-      try {
-        const manifestFile = files.find((file) => file.name.endsWith('.json'));
-        if (!manifestFile) throw new Error('请选择 release-manifest.json');
-        const fullManifest = await readManifestFile(manifestFile);
-        let manifest = selectInstallPackage(fullManifest, upgrading && !updateCore);
-        // Existing users may also install with the full package offline.
-        if (!files.some((file) => file.name === manifest.package.name) && files.some((file) => file.name === fullManifest.package.name)) manifest = fullManifest;
-        const packageFile = files.find((file) => file.name === manifest.package.name);
-        if (!packageFile) {
-          const hint = updateCore ? '。若仅升级脚本，请取消勾选“同时升级 Mihomo 内核”' : '';
-          throw new Error(`请选择清单指定的 ${manifest.package.name}${hint}`);
-        }
-        await install(manifest, packageFile, updateCore);
-      } catch (error) {
-        console.error(error);
-        output.style.display = 'block';
-        output.textContent = error.message || String(error);
-        createToast(error.message || String(error), 'red', 8000);
-      }
+      if (file && !installing) return install(file);
     };
-
     showModal(created.id);
   };
 

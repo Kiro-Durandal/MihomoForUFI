@@ -196,6 +196,7 @@ cat >> "$0.$name.batch"
   const oldCore = '#!/bin/sh\nprintf "old core\\n"\n';
   const newCore = '#!/bin/sh\nif [ "$1" = -t ] && [ -f bad-config ]; then exit 42; fi\nprintf "new core\\n"\n';
   put(payload + 'runtime/mihomo.gz', newCore);
+  stub(payload + 'stage2.gz', '[ "$1" = version ] && echo stage2-v1');
   stub(payload + 'ufi-backend.sh', 'if [ -f bad-start ]; then exit 23; fi; printf "%s\\n" "$*" > restart.args');
   const upgradeConfig = 'ipv6: true\ndns:\n  ipv6: true\n  fake-ip-range6: fdfe:dcba:9876::1/64\n'
     + 'proxy-providers:\n  main:\n    url: __SUBSCRIPTION_URL__\n';
@@ -237,6 +238,7 @@ cat >> "$0.$name.batch"
   resetCore();
   ok('sh payload/install-upgrade.sh --update-core');
   assert.equal(read('device/bin/mihomo'), newCore);
+  assert.equal(read('device/scripts/stage2'), read('payload/stage2.gz'));
   assert.match(read('restart.args'), /^restart --upgrade [0-9]+\n$/);
   assert.equal(exists('device/run/ufi-backend.lock'), false);
   assert.equal(read('device/config/config.yaml'), upgradeConfig);

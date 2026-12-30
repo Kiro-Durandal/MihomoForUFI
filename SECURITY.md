@@ -25,7 +25,7 @@ Canceling the local config editor does not upload or save the config.
 - The UFI-Tools script runs Root commands on compatible Android devices.
 - Automatic installation accepts only the exact RC2 manifest schema and version.
 - Release packages are checked for exact byte size and SHA-256 before extraction.
-- The manifest URL must use an immutable Git tag.
+- The JS embeds package digests and fixes GitHub Release URLs to a single tag. Distribute only matched JS and TARs. No external manifest is trusted at installation.
 - TLS verification and checksum verification must never be disabled as a fix.
 - A compromised GitHub repository or imported JS remains inside the Root trust
   boundary; users should obtain releases from the expected repository owner.

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Mihomo UFI-Tools backend 2.6-rc2.4.1
+# Mihomo UFI-Tools backend 2.6-rc2.5.1
 # Fixed-action backend: no eval, no arbitrary shell execution.
 
 set -u
@@ -283,7 +283,7 @@ status_action() {
   UI=0
   [ -f "$BASE/ui/index.html" ] && UI=1
 
-  BACKEND_VERSION=2.6-rc2.4.1
+  BACKEND_VERSION=2.6-rc2.5.1
   VERSION=$(kernel_version) || VERSION=''
 
   IPV4=0
@@ -438,10 +438,58 @@ reload_core() {
   [ "$RELOAD_HTTP_STATUS" = 204 ]
 }
 
+# Use a unique cache per successful bootstrap. No write to the prior provider
+# during discovery, validation or rollback. Only delete helper-owned basenames.
+stage_prepare() {
+  [ -x "$SCRIPTS/stage2" ] && [ -x "$CURL" ] || die '请配套升级后端并确认 UFI curl 可用'
+  [ -n "$EXPECTED_SHA" ] && [ -n "$EXPECTED_OLD_SHA" ] || die '二阶段操作必须校验上传文件和原配置'
+  umask 077
+  STAGE_DIR=$(mktemp -d "$RUN_DIR/sub.XXXXXXXX") || die '无法创建订阅临时目录'
+  "$SCRIPTS/stage2" "$SUB_MODE" "$TEMP" "$BIN" "$CURL" "$STAGE_DIR" || die '订阅准备失败，原配置未替换'
+  [ "$(config_sha256 "$CFG")" = "$EXPECTED_OLD_SHA" ] || die '配置已变化，请重新打开订阅窗口'
+  if [ -f "$STAGE_DIR/old" ]; then
+    OLD_STAGE_CACHE=$(read_first_line "$STAGE_DIR/old")
+    printf '%s' "$OLD_STAGE_CACHE" | grep -Eq '^main-stage2-[0-9a-f]{24}\.yaml$' || die '旧缓存名无效'
+  fi
+  if [ "$SUB_MODE" = STAGE_TWO ]; then
+    CACHE_NAME=$(read_first_line "$STAGE_DIR/cache")
+    printf '%s' "$CACHE_NAME" | grep -Eq '^main-stage2-[0-9a-f]{24}\.yaml$' || die '新缓存名无效'
+    [ -s "$STAGE_DIR/payload" ] && [ -s "$STAGE_DIR/selection" ] || die '订阅结果不完整'
+    [ ! -L "$BASE/providers" ] && mkdir -p "$BASE/providers" || die '缓存目录不可用'
+    [ ! -e "$BASE/providers/$CACHE_NAME" ] && [ ! -L "$BASE/providers/$CACHE_NAME" ] || die '缓存冲突'
+    mv "$STAGE_DIR/payload" "$BASE/providers/$CACHE_NAME" || die '无法暂存已校验节点'
+    STAGE_CACHE="$BASE/providers/$CACHE_NAME"
+  fi
+  mv "$STAGE_DIR/candidate" "$TEMP" || die '无法准备正式配置'
+  UPLOADED_SHA=$(config_sha256 "$TEMP") || die '无法校验生成配置'
+}
+
+stage_confirm() {
+  API_URL=$(controller_api_url) || return 1
+  API_SECRET=$(read_api_secret) || return 1
+  [ -n "$API_SECRET" ] || return 1
+  if [ "$SUB_MODE" = STAGE_TWO ]; then
+    # Persisted selections may otherwise override the successful relay.
+    CODE=$("$CURL" -qsS --noproxy '*' --connect-timeout 3 --max-time 8 -X PUT -o /dev/null -w '%{http_code}' \
+      -H "Authorization: Bearer $API_SECRET" -H 'Content-Type: application/json' \
+      --data-binary "@$STAGE_DIR/selection" "$API_URL/proxies/%E8%AE%A2%E9%98%85%E6%9B%B4%E6%96%B0") || return 1
+    [ "$CODE" = 204 ] || return 1
+  fi
+  "$CURL" -qfsS --noproxy '*' --connect-timeout 3 --max-time 12 \
+    -H "Authorization: Bearer $API_SECRET" "$API_URL/providers/proxies/main" \
+    | "$SCRIPTS/stage2" active
+}
+
 config_apply_action() {
   acquire_lock
   require_base
+  SUB_MODE=''
+  STAGE_DIR=''
+  STAGE_CACHE=''
+  OLD_STAGE_CACHE=''
   case "${2:-}" in
+    STAGE_TWO) SUB_MODE=STAGE_TWO; REFRESH_MAIN=0 ;;
+    STAGE_CLEAR) SUB_MODE=STAGE_CLEAR; REFRESH_MAIN=1 ;;
     '') REFRESH_MAIN=0 ;;
     REFRESH_MAIN) REFRESH_MAIN=1 ;;
     AUTO_REFRESH_MAIN) REFRESH_MAIN=2 ;;
@@ -473,6 +521,12 @@ config_apply_action() {
   CLEAN_SOURCE="$SOURCE"
 
   cleanup_apply() {
+    if [ -n "$STAGE_DIR" ]; then
+      case "$STAGE_DIR" in "$RUN_DIR"/sub.????????) rm -rf "$STAGE_DIR" ;; esac
+    fi
+    if [ -n "$STAGE_CACHE" ] && ! grep -Fq "${STAGE_CACHE##*/}" "$CFG"; then
+      rm -f "$STAGE_CACHE"
+    fi
     rm -f "$TEMP" "$INDEX_TEMP" "$RESTORE_TEMP" "$CLEAN_SOURCE" 2>/dev/null || true
     [ "$KEEP_SAFETY" -eq 1 ] || rm -f "$SAFETY" 2>/dev/null || true
   }
@@ -491,6 +545,8 @@ config_apply_action() {
     CURRENT_SHA=$(config_sha256 "$CFG") || die '无法读取原配置 SHA-256'
     [ "$CURRENT_SHA" = "$EXPECTED_OLD_SHA" ] || die '配置已被其他操作修改；未覆盖，请重新打开编辑窗口'
   fi
+  REQUEST_SHA=$UPLOADED_SHA
+  if [ -n "$SUB_MODE" ]; then stage_prepare; fi
   if [ "$REFRESH_MAIN" -eq 2 ]; then
     OLD_MAIN_URL=$(main_url_field "$CFG")
     NEW_MAIN_URL=$(main_url_field "$TEMP")
@@ -507,7 +563,11 @@ config_apply_action() {
     HOT_RELOAD=1
   fi
   if [ "$HOT_RELOAD" -eq 0 ]; then
-    "$BIN" -t -d "$BASE" -f "$TEMP" || die "上传配置校验失败"
+    if [ -n "$SUB_MODE" ]; then
+      "$BIN" -t -d "$BASE" -f "$TEMP" >/dev/null 2>&1 || die '订阅合并配置未通过内核校验'
+    else
+      "$BIN" -t -d "$BASE" -f "$TEMP" || die "上传配置校验失败"
+    fi
   fi
 
   cp "$CFG" "$SAFETY" || die '创建临时配置保护副本失败'
@@ -562,6 +622,10 @@ config_apply_action() {
     fi
   fi
 
+  if [ "$START_OK" -eq 1 ] && [ -n "$SUB_MODE" ] && ! stage_confirm; then
+    START_OK=0
+    FAIL_REASON='订阅更新组或 main 有效节点校验失败'
+  fi
   if [ "$START_OK" -eq 1 ]; then
     APPLIED_SHA=$(config_sha256 "$CFG") || APPLIED_SHA=''
     if [ "$APPLIED_SHA" != "$UPLOADED_SHA" ]; then
@@ -578,6 +642,14 @@ config_apply_action() {
       else
         say 'WARN: 配置已生效，但开机自启设置失败；请稍后手动开启'
       fi
+    fi
+    if [ -n "$SUB_MODE" ]; then
+      STAGE_CACHE=''
+      [ -z "$OLD_STAGE_CACHE" ] || rm -f "$BASE/providers/$OLD_STAGE_CACHE"
+      rm -f "$MAIN_REFRESH_PENDING"
+      say "subscription_mode=$SUB_MODE"
+      say "upload_sha256=$REQUEST_SHA"
+      if [ "$SUB_MODE" = STAGE_TWO ]; then cat "$STAGE_DIR/stats"; fi
     fi
     say "OK: 配置已应用"
     say "config_sha256=$APPLIED_SHA"

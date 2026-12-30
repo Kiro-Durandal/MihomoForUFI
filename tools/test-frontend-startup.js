@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '..', 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), 'utf8');
 
 function fixture({ dockFails = false, dockAlreadyExists = false, delayedActions = 0 } = {}) {
   const attached = new Map(), errors = [], toasts = [], requests = [], modals = [], shown = [];
@@ -56,7 +56,7 @@ function fixture({ dockFails = false, dockAlreadyExists = false, delayedActions 
       const marker = command.match(/__MI_BACKEND_EXIT_\d+_\d+__/);
       const result = command.includes("'controller-info'")
         ? 'controller_port=9099\ncontroller_address=0.0.0.0:9099\n'
-        : 'installed=1\nconfigured=1\nbackend=2.6-rc2.4.1\ncontroller_port=9099\ncontroller_address=0.0.0.0:9099\nrunning=1\n';
+        : 'installed=1\nconfigured=1\nbackend=2.6-rc2.5.1\ncontroller_port=9099\ncontroller_address=0.0.0.0:9099\nrunning=1\n';
       return { success: true, content: result + (marker ? '\n' + marker[0] + '=0\n' : '') };
     },
     createToast: (...args) => toasts.push(args),

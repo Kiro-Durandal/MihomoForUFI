@@ -9,23 +9,24 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidatePattern('^v[A-Za-z0-9._-]+$')]
-    [string]$Tag = 'v2.6-rc2.4.1'
+    [string]$Tag = 'v2.6-rc2.5.1',
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$rootName = 'Mihomo-UFI-Device-Manager-Beta2.6-RC2.4.1'
+$rootName = 'Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1'
 $assetName = "$rootName-arm64.tar"
 $upgradeAssetName = "$rootName-upgrade.tar"
 $dist = [IO.Path]::GetFullPath((Join-Path $sourceRoot 'dist'))
 $work = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.release-work'))
 $payload = Join-Path $work $rootName
-$manifestUrl = "https://raw.githubusercontent.com/$Owner/$Repository/$Tag/release-manifest.json"
+
 $gitMetadataPrefix = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.git')) + [IO.Path]::DirectorySeparatorChar
 $testFixturePrefix = Join-Path $sourceRoot '.test-config-transaction-'
 
-if ($Tag -ne 'v2.6-rc2.4.1') {
-    throw 'This RC2.4.1 source only accepts the immutable tag v2.6-rc2.4.1.'
+if ($Tag -ne 'v2.6-rc2.5.1') {
+    throw 'This RC2.5.1 source only accepts the immutable tag v2.6-rc2.5.1.'
 }
 if ($Owner -cne 'Kiro-Durandal' -or $Repository -cne 'MihomoForUFI') {
     throw 'This release source is pinned to Kiro-Durandal/MihomoForUFI.'
@@ -146,13 +147,10 @@ if ($templateText -match '(?mi)^\s+(?:server|server-port|uuid|password|private-k
     throw 'config.template.yaml contains a node address or credential field.'
 }
 
-$jsPath = Join-Path $sourceRoot 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'
+$jsPath = Join-Path $sourceRoot 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'
 $jsText = Get-Content -LiteralPath $jsPath -Raw
-if ($jsText.Contains('__GITHUB_RAW_RELEASE_MANIFEST_URL__')) {
-    $jsText = $jsText.Replace('__GITHUB_RAW_RELEASE_MANIFEST_URL__', $manifestUrl)
-} elseif (-not $jsText.Contains($manifestUrl)) {
-    throw 'The JS manifest URL is already set to a different repository or tag.'
-}
+$embeddedPattern = '(?m)^  const EMBEDDED_RELEASE = [^\r\n]+;$'
+if ([regex]::Matches($jsText, $embeddedPattern).Count -ne 1) { throw 'Missing or ambiguous JS release marker' }
 
 $scanFiles = Get-ChildItem -LiteralPath $sourceRoot -Recurse -Force -File |
     Where-Object {
@@ -171,7 +169,7 @@ $forbidden = @(
     '(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b'
 )
 foreach ($file in $scanFiles) {
-    if ($file.Extension -notin @('.sh', '.js', '.md', '.yaml', '.yml', '.json', '.txt', '.ps1', '')) { continue }
+    if ($file.Extension -notin @('.sh', '.js', '.go', '.md', '.yaml', '.yml', '.json', '.txt', '.ps1', '')) { continue }
     $text = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue
     foreach ($pattern in $forbidden) {
         if ($text -match $pattern) {
@@ -180,14 +178,40 @@ foreach ($file in $scanFiles) {
     }
 }
 
-[IO.File]::WriteAllText($jsPath, $jsText, [Text.UTF8Encoding]::new($false))
+
 
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
+# Compile a standalone, on-demand Android helper. Neither Go nor a YAML
+# runtime is needed on the device. Include it in both release variants.
+$helperPath = Join-Path $work 'stage2'
+$helperArchive = Join-Path $work 'stage2.gz'
+$previous = @($env:GOOS,$env:GOARCH,$env:CGO_ENABLED)
+Push-Location (Join-Path $sourceRoot 'bootstrap')
+try {
+    $env:GOOS='android'
+    $env:GOARCH='arm64'
+    $env:CGO_ENABLED='0'
+    & go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o $helperPath .
+    if ($LASTEXITCODE -ne 0) { throw 'Stage2 build failed' }
+} finally {
+    $env:GOOS,$env:GOARCH,$env:CGO_ENABLED = $previous
+    Pop-Location
+}
+$helperBytes=[IO.File]::ReadAllBytes($helperPath)
+if ([BitConverter]::ToUInt16($helperBytes,18) -ne 183 -or [BitConverter]::ToUInt16($helperBytes,16) -ne 3) {
+    throw 'Expected a PIE Android ARM64 executable'
+}
+$stream=[IO.File]::Create($helperArchive)
+$encoder=[IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionLevel]::SmallestSize)
+try { $encoder.Write($helperBytes,0,$helperBytes.Length) } finally { $encoder.Dispose(); $stream.Dispose() }
+Copy-Item -LiteralPath $helperArchive -Destination $payload
 $payloadItems = @(
+    'bootstrap/licenses',
+    'STAGE2.md',
     'AUDIT.md',
     'CHANGELOG.md',
     'CONFIG-REVIEW.md',
@@ -198,7 +222,6 @@ $payloadItems = @(
     'install.sh',
     'install-upgrade.sh',
     'ufi-backend.sh',
-    'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js',
     'scripts',
     'config/config.template.yaml',
     'rules/GamePlatform.yaml',
@@ -223,7 +246,7 @@ $hashLines = Get-ChildItem -LiteralPath $payload -Recurse -File |
         $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $relative"
     }
-Set-Content -LiteralPath (Join-Path $payload 'SHA256SUMS.txt') -Value $hashLines -Encoding utf8NoBOM
+[IO.File]::WriteAllText((Join-Path $payload 'SHA256SUMS.txt'), ([string]::Join("`n", $hashLines) + "`n"), [Text.UTF8Encoding]::new($false))
 
 $asset = Join-Path $dist $assetName
 Push-Location $work
@@ -241,7 +264,9 @@ $assetUrl = "https://github.com/$Owner/$Repository/releases/download/$Tag/$asset
 $upgradeParent = Join-Path $work 'upgrade'
 $upgradePayload = Join-Path $upgradeParent $rootName
 New-Item -ItemType Directory -Path $upgradePayload -Force | Out-Null
-foreach ($item in ($payloadItems | Where-Object { -not $_.StartsWith('runtime/') })) {
+Copy-Item -LiteralPath $helperArchive -Destination $upgradePayload
+# The already imported UI performs the upgrade and is shipped separately.
+foreach ($item in ($payloadItems | Where-Object { -not $_.StartsWith('runtime/') -and -not $_.EndsWith('.js') })) {
     $target = Join-Path $upgradePayload $item
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $target -Recurse
@@ -266,8 +291,9 @@ Copy-Item -LiteralPath $runtimeSourceArchivePath -Destination $runtimeSourceAsse
 $runtimeSourceUrl = "https://github.com/$Owner/$Repository/releases/download/$Tag/$runtimeSourceAssetName"
 $manifest = [ordered]@{
     schema = 1
-    version = '2.6-RC2.4.1'
-    published = $true
+    version = '2.6-RC2.5.1'
+    published = [bool]$Release
+    local_build = -not $Release
     package = [ordered]@{
         name = $assetName
         root_dir = $rootName
@@ -294,12 +320,22 @@ $manifest = [ordered]@{
     }
 }
 $manifestPath = Join-Path $dist 'release-manifest.json'
-$manifestJson = ($manifest | ConvertTo-Json -Depth 5) + "`n"
+$manifestJson = ($manifest | ConvertTo-Json -Depth 5).Replace("`r`n", "`n") + "`n"
 [IO.File]::WriteAllText($manifestPath, $manifestJson, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $sourceRoot 'release-manifest.json'), $manifestJson, [Text.UTF8Encoding]::new($false))
 
 $jsAssetPath = Join-Path $dist (Split-Path -Leaf $jsPath)
-Copy-Item -LiteralPath $jsPath -Destination $jsAssetPath
+# Both archives exclude the JS so embedded hashes have no circular dependency.
+$embedded = [ordered]@{
+    schema = $manifest.schema
+    version = $manifest.version
+    core = $runtimeVersion
+    package = $manifest.package
+    upgrade_package = $manifest.upgrade_package
+} | ConvertTo-Json -Depth 4 -Compress
+$jsText = [regex]::Replace($jsText, $embeddedPattern, "  const EMBEDDED_RELEASE = $embedded;")
+[IO.File]::WriteAllText($jsPath, $jsText, [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($jsAssetPath, $jsText, [Text.UTF8Encoding]::new($false))
 $releaseChecksumPath = Join-Path $dist 'SHA256SUMS.release.txt'
 $releaseHashLines = Get-ChildItem -LiteralPath $dist -File |
     Where-Object Name -ne 'SHA256SUMS.release.txt' |
@@ -339,12 +375,12 @@ $sourceHashLines = Get-ChildItem -LiteralPath $sourceRoot -Recurse -Force -File 
 )
 
 Write-Host "Built: $asset"
-Write-Host "Script-only upgrade: $upgradeAsset"
+Write-Host "Upgrade without Mihomo core: $upgradeAsset"
 Write-Host "Manifest: $manifestPath"
 Write-Host "UFI-Tools front end: $jsAssetPath"
 Write-Host "Release checksums: $releaseChecksumPath"
 Write-Host "Mihomo corresponding source: $runtimeSourceAssetPath"
 Write-Host "Mihomo source SHA-256: $expectedRuntimeSourceSha256"
 Write-Host "SHA-256: $assetHash"
-Write-Host "Pinned JS manifest URL: $manifestUrl"
+Write-Host "Embedded both TAR checksums for $Tag"
 Write-Host 'The source manifest and SHA256SUMS.txt were refreshed for the release commit.'

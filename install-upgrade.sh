@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-# Transactional Mihomo 2.6-RC2.4.1 dual-stack upgrade.
+# Transactional Mihomo 2.6-RC2.5.1 dual-stack upgrade.
 # Default: install, restart, verify, and automatically roll back on failure.
 # Use --stage-only to install without restarting the currently running service.
 
@@ -12,7 +12,8 @@ SCRIPTS=$BASE/scripts
 INSTALL_LOCK=$BASE/run/install-v26.lock
 BACKEND_LOCK=$BASE/run/ufi-backend.lock
 LAST_BACKUP=$BASE/run/last-v26-upgrade-backup
-FILES='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh'
+FILES='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh stage2'
+STAGE_HELPER="$BASE/run/.stage2-new.$$"
 BACKUP_READY=0
 BACKUP_DIR=''
 NEW_CORE=''
@@ -23,6 +24,7 @@ HAVE_BACKEND_LOCK=0
 say() { printf '%s\n' "$*"; }
 
 release_lock() {
+  rm -f "$STAGE_HELPER"
   if [ -n "$NEW_CORE" ]; then rm -f "$NEW_CORE"; fi
   if [ "$HAVE_BACKEND_LOCK" -eq 1 ]; then
     rm -f "$BACKEND_LOCK/pid" 2>/dev/null || true
@@ -122,6 +124,7 @@ die() {
 
 source_for() {
   case "$1" in
+    stage2) printf '%s\n' "$STAGE_HELPER" ;;
     ufi-backend.sh) printf '%s/ufi-backend.sh\n' "$D" ;;
     *) printf '%s/scripts/%s\n' "$D" "$1" ;;
   esac
@@ -173,11 +176,13 @@ trap release_lock EXIT
 trap 'die "升级被中断"' HUP INT TERM
 lock_backend
 
-say '== 只读预检 =='
+say '== 升级预检 =='
+unpack_mihomo "$D/stage2.gz" "$STAGE_HELPER" || die '二阶段工具解压失败'
+[ "$("$STAGE_HELPER" version)" = stage2-v1 ] || die '二阶段工具自检失败'
 for NAME in $FILES; do
   SOURCE=$(source_for "$NAME")
   [ -f "$SOURCE" ] || die "升级包缺少 $SOURCE"
-  sh -n "$SOURCE" || die "$NAME 语法校验失败"
+  [ "$NAME" = stage2 ] || sh -n "$SOURCE" || die "$NAME 语法校验失败"
   say "OK: $NAME"
 done
 
@@ -257,7 +262,7 @@ for NAME in $FILES; do
   mv "$TEMP" "$SCRIPTS/$NAME" || die "安装 $NAME 失败"
 done
 
-say 'Beta 2.6-RC2.4.1 脚本已安装，沿用现有配置。'
+say 'Beta 2.6-RC2.5.1 脚本已安装，沿用现有配置。'
 
 if [ "$PENDING_UPGRADE" -eq 1 ]; then
   BACKUP_READY=0
@@ -270,7 +275,7 @@ fi
 if [ "$STAGE_ONLY" -eq 1 ]; then
   BACKUP_READY=0
   discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
-  say '已按 stage-only 模式保留当前进程。下次重启 Mihomo 时启用 RC2.4.1 脚本。'
+  say '已按 stage-only 模式保留当前进程。下次重启 Mihomo 时启用 RC2.5.1 脚本。'
   exit 0
 fi
 

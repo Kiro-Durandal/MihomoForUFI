@@ -1,123 +1,136 @@
+// Offline contract for the release JS. Network and device are replaced by UFI receipts.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.4.1.js'), 'utf8');
-const start = source.indexOf('  const fetchReleaseManifest =');
-const end = source.indexOf('  const runReleaseInstaller =', start);
-assert.ok(start >= 0 && end > start, 'release manifest helper must be present');
+const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+const source = read('mihomo-ufi-device-manager-beta2.6-rc2.5.1.js');
+const manifest = JSON.parse(read('release-manifest.json'));
+const {spawnSync} = require('node:child_process');
+const crypto = require('node:crypto');
+const os = require('node:os');
+const embedded = JSON.parse(source.match(/const EMBEDDED_RELEASE = (.*);/)[1]);
+assert.equal(embedded.version, manifest.version);
+assert.equal(embedded.core, manifest.third_party_source.version);
+for (const k of ['package', 'upgrade_package']) assert.deepEqual(embedded[k], manifest[k]);
+assert.ok(embedded.upgrade_package.bytes < embedded.package.bytes / 10);
+assert.equal(read('dist/mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), source);
+for (const pkg of [embedded.package,embedded.upgrade_package]) {
+  const data = fs.readFileSync(path.join(root,'dist',pkg.name));
+  assert.equal(data.length,pkg.bytes);
+  assert.equal(crypto.createHash('sha256').update(data).digest('hex'),pkg.sha256);
+}
 
-const manifest = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.json'), 'utf8'));
-const validationStart = source.indexOf('  const validateReleaseManifest =');
-const validationEnd = source.indexOf('  const readManifestFile =', validationStart);
-const validation = new Function(`const PLUGIN_VERSION='2.6-RC2.4.1', RELEASE_TAG='v2.6-rc2.4.1', MAX_RELEASE_BYTES=128*1024*1024; ${source.slice(validationStart, validationEnd)}; return { validateReleaseManifest, selectInstallPackage };`)();
-const validated = validation.validateReleaseManifest(manifest);
-assert.equal(validation.selectInstallPackage(validated, false).package.name, manifest.package.name);
-assert.ok(manifest.upgrade_package, 'the manifest must offer a script-only upgrade');
-assert.equal(validation.selectInstallPackage(validated, true).package.name, manifest.upgrade_package.name);
-assert.ok(manifest.upgrade_package.bytes < manifest.package.bytes / 10);
-assert.throws(() => validation.validateReleaseManifest({ ...manifest, upgrade_package: { ...manifest.upgrade_package, url: 'https://example.invalid/pkg.tar' } }));
-let result = {
-  success: true,
-  content: `INFO: proxy\n__MI_MANIFEST_BEGIN__\n${JSON.stringify(manifest)}\n__MI_MANIFEST_END__\n`,
+// Execute the generated curl receipt/size/hash logic with only a local file as transport.
+function receiptTest(script, pkg) {
+  const sh = process.env.F50_TEST_SH || (process.platform !== 'win32' && '/bin/sh');
+  if (!sh) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'micatty-transfer-'));
+  const mock = script.replace('/data/data/com.minikano.f50_sms/files/curl','./curl')
+    .replace('/data/local/tmp/mi-mihomo-rc251-package.Xyz123','./output');
+  assert.ok(mock.includes('P=\'./output\'') && !mock.includes('/data/'));
+  const write = (name,data) => fs.writeFileSync(path.join(dir,name),data,{mode:0o700});
+  try {
+    write('curl','#!/bin/sh\ncat input > output || exit 23\nprintf 200\n');
+    if (process.platform === 'win32') write('sha256sum', '#!/bin/sh\nexec "' + process.execPath.replaceAll('\\','/') +
+      '" -e \'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(0)).digest("hex")+"  -")\'\n');
+    const run = (data,code) => {
+      write('input',data);
+      const child = spawnSync(sh,['-c','PATH=.:/usr/bin:/bin; export PATH; '+mock],{cwd:dir,encoding:'utf8',windowsHide:true});
+      assert.equal(child.status,0,child.stderr);
+      assert.ok(child.stdout.trim().endsWith('='+code+':200'),child.stdout+child.stderr);
+    };
+    const bytes = fs.readFileSync(path.join(root,'dist',pkg.name));
+    run(bytes,0); bytes[0]^=1; run(bytes,102); run(bytes.subarray(1),101);
+    console.log('PASS shell receipts with real, corrupted and truncated package bytes');
+  } finally {
+    for (const name of ['curl','sha256sum','input','output']) fs.rmSync(path.join(dir,name),{force:true});
+    fs.rmdirSync(dir);
+  }
+}
+assert.doesNotMatch(source, /raw\.githubusercontent\.com|fetchReleaseManifest|readManifestFile|release-manifest\.json/);
+const part = (start, end) => {
+  const a = source.indexOf(start), b = source.indexOf(end, a);
+  assert.ok(a >= 0 && b > a, start);
+  return source.slice(a, b);
 };
-let command = '';
-const fetchManifest = new Function(
-  'runShellWithRoot', 'validateReleaseManifest', 'redactInstallOutput', 'shellQuote',
-  `const INSTALL_MANIFEST_URL = 'https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/v2.6-rc2.4.1/release-manifest.json';
-   const DEVICE_LOCAL_PROXY = 'http://127.0.0.1:7892';
-   const RELEASE_TAG = 'v2.6-rc2.4.1';
-   ${source.slice(start, end)};
-   return fetchReleaseManifest;`,
-)(
-  async (script) => { command = script; return result; },
-  (parsed) => parsed,
-  (text) => text,
-  (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`,
-);
-
-const installStart = source.indexOf('  const runReleaseInstaller =', end);
-const installEnd = source.indexOf('  const ACTIONS =', installStart);
-assert.ok(installStart >= end && installEnd > installStart, 'release installer helper must be present');
-let installCommands = [];
-let downloadResults = [true];
-const runReleaseInstaller = new Function(
-  'runShellWithRoot', 'shellQuote', 'redactInstallOutput',
-  `let backendCallSequence = 0; const DEVICE_LOCAL_PROXY = 'http://127.0.0.1:7892';
-   ${source.slice(installStart, installEnd)};
-   return runReleaseInstaller;`,
-)(
-  async (script, timeout) => {
-    installCommands.push({ script, timeout });
-    if (script.startsWith('mktemp ')) {
-      return { success: true, content: '/data/local/tmp/mi-mihomo-rc241-package.abc123\n' };
-    }
-    if (script.includes('--output ')) {
-      const ok = downloadResults.shift();
-      const marker = script.match(/__MI_DOWNLOAD_EXIT_\d+_\d+__/)[0];
-      return { success: true, content: `${ok ? '' : 'curl: connection failed'}\n${marker}=${ok ? 0 : 28}\n` };
-    }
-    if (script.includes('STAGE=')) {
-      return { success: true, content: 'package verified\n__MI_RC2_INSTALL_EXIT__=0\n' };
-    }
-    if (script.startsWith('rm -f ')) return { success: true, content: '' };
-    throw new Error(`unexpected command: ${script}`);
-  },
-  (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`,
-  (text) => text,
-);
-
+let commands, responses, uploads, progress, timers, installOK, slow;
+const reset = (...codes) => {
+  commands = []; responses = codes; uploads = []; progress = []; timers = new Set();
+  installOK = true; slow = false;
+};
+const downloads = () => commands.filter(c => c.includes('--output '));
+const shell = async (script, timeout) => {
+  assert.ok(script.length <= 2048 && timeout <= 300000);
+  commands.push(script);
+  if (script.startsWith('mktemp ')) return {success:true, content:'/data/local/tmp/mi-mihomo-rc251-package.Xyz123\n'};
+  if (script.startsWith('stat -c')) return {success:true, content:String(Math.floor(manifest.package.bytes / 2))};
+  if (script.includes('--output ')) {
+    if (slow) await new Promise(r => setTimeout(r, 15));
+    const status = responses.shift();
+    const marker = script.match(/__MI_FETCH_\d+_\d+__/)[0];
+    return {success:true, content:status === 'lost' ? '' : marker + '=' + status + '\n'};
+  }
+  if (script.includes('STAGE=')) return {success:true,content:'__MI_RC2_INSTALL_EXIT__=' + (installOK ? 0 : 1) + '\n'};
+  if (script.startsWith('rm -f ')) return {success:true, content:''};
+  throw new Error('unexpected shell operation');
+};
+const helpers = new Function('runShellWithRoot','uploadFileToUfi','setTimeout','clearTimeout',
+  part('  const PLUGIN_VERSION =', '  const MODAL_NAME =') +
+  part('  const shellQuote =','  const downloadText =') +
+  'let backendCallSequence=0;' +
+  part('  const validateReleaseManifest =','  const ACTIONS =') +
+  'return {validateReleaseManifest,selectInstallPackage,runReleaseInstaller,recommendCore};'
+)(shell, async f => {uploads.push(f);return '/mock/uploads/input.tar';},
+  (fn,ms) => {const timer = setTimeout(() => {timers.delete(timer);fn();},ms === 1000 ? 0 : 5);timers.add(timer);return timer;},
+  id => {timers.delete(id);clearTimeout(id);});
+const {validateReleaseManifest,selectInstallPackage,runReleaseInstaller,recommendCore} = helpers;
+const full = validateReleaseManifest(embedded), light = selectInstallPackage(full,true);
+assert.equal(light.package.name, manifest.upgrade_package.name);
+assert.equal(selectInstallPackage(full,false).package.name,manifest.package.name);
+for (const [current,expected] of [['Mihomo Meta v1.19.34 android arm64',false],['v1.9.99',true],['v1.19.33',true],['v1.19.100',false],['v2.0.0',false],['unknown',false]]) {
+  assert.equal(recommendCore(current,embedded.core),expected,current);
+}
+for (const url of ['https://mirror.invalid/package.tar',embedded.package.url.replace('v2.6-rc2.5.1','main'),embedded.package.url+'?id=1',embedded.package.url.replace('github.com','github.com:1234')]) {
+  assert.throws(()=>validateReleaseManifest({...embedded,package:{...embedded.package,url}}));
+}
+const run = (pkg=full, proxy=false, file=null, replace=false) => runReleaseInstaller(pkg,file,(m,p)=>progress.push(p),replace,proxy);
 (async () => {
-  assert.deepEqual(await fetchManifest(), manifest);
-  assert.match(command, /--proxy 'http:\/\/127\.0\.0\.1:7892'/);
-  assert.match(command, /--noproxy '\*'/);
-  assert.ok(command.indexOf("--noproxy '*'") < command.indexOf('--proxy'), 'direct manifest fetch must precede proxy fallback');
-  assert.ok(command.indexOf('--proxy') < command.indexOf('ATTEMPT=$((ATTEMPT + 1))'),
-    'proxy fallback must run before two further direct manifest timeouts');
-  assert.match(command, /while \[ "\$ATTEMPT" -le 3 \]/, 'fresh install must retry direct manifest download');
-  assert.match(command, /--proto-redir '=https'/);
-  assert.doesNotMatch(source.slice(start, end), /await fetch\(/);
-
-  result = { success: false, content: 'ERROR: direct and proxy failed' };
-  await assert.rejects(fetchManifest(), /设备下载发布清单失败/);
-  result = { success: true, content: '__MI_MANIFEST_BEGIN__\nnot-json\n__MI_MANIFEST_END__\n' };
-  await assert.rejects(fetchManifest(), /不是有效 JSON/);
-  assert.match(await runReleaseInstaller(manifest), /package verified\n耗时：发布包传输/);
-  assert.equal(installCommands.length, 4, 'allocate, download, install, cleanup');
-  assert.match(installCommands[1].script, /--noproxy '\*'/);
-  assert.match(installCommands[2].script, /SHA-256 不匹配/);
-  assert.doesNotMatch(installCommands[2].script, /--update-core/);
-  const verifyCommandLength = installCommands[2].script.length;
-  assert.ok(installCommands.every(({ timeout }) => timeout <= 300000), 'each Root command must fit the UFI-Tools timeout range');
-
-  installCommands = [];
-  downloadResults = [true];
-  await runReleaseInstaller(manifest, null, undefined, true);
-  assert.match(installCommands[2].script, /install\.sh" --update-core\n/);
-  assert.ok(installCommands[2].script.length <= 2048, 'installer must fit older UFI Shell input limits');
-
-  installCommands = [];
-  downloadResults = [false, true];
-  assert.match(await runReleaseInstaller(manifest), /package verified\n耗时：发布包传输/);
-  assert.equal(installCommands.filter(({ script }) => script.includes('--output ')).length, 2,
-    'working local proxy should be used after one failed direct attempt');
-
-  installCommands = [];
-  downloadResults = [false, false, false, true];
-  assert.match(await runReleaseInstaller(manifest), /package verified\n耗时：发布包传输/);
-  const downloads = installCommands.filter(({ script }) => script.includes('--output '));
-  assert.equal(downloads.length, 4, 'one direct attempt, optional proxy, then two more direct attempts');
-  assert.ok(downloads[0].script.includes("--noproxy '*'"), 'first attempt must be direct');
-  assert.match(downloads[1].script, /--proxy 'http:\/\/127\.0\.0\.1:7892'/,
-    'an installed device should not wait through two more direct timeouts before proxy fallback');
-  assert.ok(downloads.slice(2).every(({ script }) => script.includes("--noproxy '*'")),
-    'fresh installations still receive three direct attempts');
-
-  installCommands = [];
-  downloadResults = [false, false, false, false];
-  await assert.rejects(runReleaseInstaller(manifest), /直连三次及本机代理均无法下载/);
-  assert.ok(installCommands.at(-1).script.startsWith('rm -f '), 'failed download must clean up');
-  console.log(`command lengths: manifest=${command.length}, download=${downloads[0].script.length}, installer=${verifyCommandLength}`);
-  console.log('PASS device-side release manifest/package download and diagnostics');
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+  reset('0:200'); slow=true;
+  await run();
+  assert.equal(downloads().length,1);
+  assert.match(downloads()[0],/--noproxy '\*'/);
+  assert.ok(downloads()[0].includes(full.package.url));
+  assert.ok(progress.includes(50) && progress.includes(100));
+  assert.equal(timers.size,0);
+  assert.ok(commands.find(c=>c.includes('STAGE=')).includes(full.package.sha256));
+  reset('102:200','0:200');
+  await run(light,true);
+  assert.match(downloads()[0],/--proxy 'http:\/\/127.0.0.1:7892'/);
+  assert.match(downloads()[1],/--noproxy '\*'/);
+  assert.ok(downloads().every(c=>c.includes(light.package.url) && c.includes(light.package.sha256)));
+  assert.equal(commands.filter(c=>c.includes('STAGE=')).length,1);
+  receiptTest(downloads()[1],light.package);
+  assert.doesNotMatch(commands.find(c=>c.includes('STAGE=')),/--update-core/);
+  reset('28:000','0:200');await run(full,false,null,true);
+  assert.match(downloads()[1],/--proxy /);
+  assert.match(commands.find(c=>c.includes('STAGE=')),/--update-core/);
+  reset('28:000','101:200','28:000','102:200');
+  await assert.rejects(run(),/SHA-256 不一致/);
+  assert.equal(downloads().length,4);
+  assert.ok(!commands.some(c=>c.includes('STAGE=')));
+  assert.ok(commands.at(-1).startsWith('rm -f '));
+  reset('22:404','22:404');await assert.rejects(run(),/是否已发布/);
+  assert.equal(downloads().length,2);
+  reset('lost');await assert.rejects(run(),/回执/);
+  reset('0:200');installOK=false;await assert.rejects(run(),/安装未完成/);
+  assert.equal(downloads().length,1,'never retry a failed installation');
+  reset();
+  await assert.rejects(run(light,false,{name:'other.tar',size:1}),/文件名/);
+  await assert.rejects(run(light,false,{name:light.package.name,size:1}),/大小/);
+  assert.equal(uploads.length,0);
+  await run(light,false,{name:light.package.name,size:light.package.bytes});
+  assert.equal(downloads().length,0);assert.equal(uploads.length,1);
+  assert.ok(commands[0].includes(light.package.sha256));
+  console.log('PASS embedded pins, numeric version choice, download progress, GitHub-only failover, single TAR and fail-closed receipts');
+})().catch(e=>{console.error(e);process.exitCode=1;});

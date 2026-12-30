@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-# Unified installer for Mihomo Beta 2.6-RC2.4.1.
+# Unified installer for Mihomo Beta 2.6-RC2.5.1.
 # - Fresh install without a subscription: commits the backend and template in
 #   a pending state. Applying a valid configuration starts Mihomo later.
 # - Fresh install with a complete configuration: validates, commits, starts,
@@ -11,7 +11,7 @@
 set -u
 
 D=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd) || exit 1
-VERSION=2.6-RC2.4.1
+VERSION=2.6-RC2.5.1
 BASE=/data/f50-mihomo
 BIN=$BASE/bin/mihomo
 CFG=$BASE/config/config.yaml
@@ -213,6 +213,8 @@ printf '%s' "$NEW_CONFIG_NAME" | grep -Eq '^MiConfig-[0-9]{12}\.yaml$' || die '�
 # env.sh refer to the final directory, not this staging tree.
 (
   . "$D/scripts/env.sh"
+  unpack_mihomo "$D/stage2.gz" "$STAGE/scripts/stage2" || exit 1
+  [ "$("$STAGE/scripts/stage2" version)" = stage2-v1 ] || exit 1
   unpack_mihomo "$D/runtime/mihomo.gz" "$STAGE/bin/mihomo"
 ) || die '无法解压或设置内核权限'
 "$STAGE/bin/mihomo" -v >/dev/null 2>&1 || die 'Mihomo 内核无法在此设备运行'
