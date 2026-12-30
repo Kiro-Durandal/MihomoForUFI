@@ -76,6 +76,7 @@ dns:
   - '+.wggames.cn'
   - '+.wowsgame.cn'
   - '+.wargaming.net'
+  - '+.googleusercontent.com'
   # 指定域名解析策略：连通性检测走国内 DNS，GFW 域名经香港策略组解析。
   nameserver-policy:
     '+.msftncsi.com':
@@ -85,8 +86,8 @@ dns:
       - 223.6.6.6
       - 119.29.29.29
     'geosite:gfw':
-      - 'https://cloudflare-dns.com/dns-query#HK - 自动选择'
-      - 'https://dns10.quad9.net/dns-query#HK - 自动选择'
+      - 'https://cloudflare-dns.com/dns-query#代理模式'
+      - 'https://dns10.quad9.net/dns-query#代理模式'
   # 基础解析器用于引导 DoH 域名解析；代理节点和直连域名使用域名 DoH。
   default-nameserver:
   - 223.6.6.6
@@ -100,11 +101,12 @@ dns:
   direct-nameserver:
   - https://dns.alidns.com/dns-query
   - https://doh.pub/dns-query
+  - 114.114.114.114
   direct-nameserver-follow-policy: false
   # 境外回退解析器及污染过滤条件。
   fallback:
-  - 'https://cloudflare-dns.com/dns-query#HK - 自动选择'
-  - 'https://dns10.quad9.net/dns-query#HK - 自动选择'
+  - 'https://cloudflare-dns.com/dns-query#代理模式'
+  - 'https://dns10.quad9.net/dns-query#代理模式'
   fallback-filter:
     geoip: true
     geoip-code: CN
@@ -221,7 +223,7 @@ proxy-groups:
   - JP - 手动选择
   - US - 手动选择
   - 其他 - 手动选择
-- name: Steam
+- name: 游戏平台
   type: select
   proxies:
   - 代理模式
@@ -414,12 +416,12 @@ rule-providers:
     path: ./rule-providers/steamCN.yaml
     interval: 86400
     proxy: 规则更新
-  steam:
+  gameplatform:
     type: http
     behavior: classical
     format: yaml
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Steam.yaml
-    path: ./rule-providers/steam.yaml
+    url: https://raw.githubusercontent.com/Kiro-Durandal/MihomoForUFI/main/rules/GamePlatform.yaml
+    path: ./rule-providers/GamePlatform.yaml
     interval: 86400
     proxy: 规则更新
   telegramcidr:
@@ -524,24 +526,27 @@ rule-providers:
 # 规则顺序：越靠前优先级越高，最终由“漏网之鱼”兜底。
 rules:
   # Google 关键字优先匹配。
+- DOMAIN-SUFFIX,services.googleapis.cn,Google
 - DOMAIN-KEYWORD,google,Google
   # 广告拦截。
 - RULE-SET,reject,广告拦截
 - RULE-SET,BanAD,广告拦截
+  # Steam 国内服务。
+- RULE-SET,steamCN,DIRECT
   # 境外应用与服务。
 - RULE-SET,telegramcidr,电报消息,no-resolve
 - RULE-SET,google,Google
 - RULE-SET,Ai,Ai平台
 - RULE-SET,youtube,油管视频
 - RULE-SET,bilibili,哔哩哔哩
-  # Steam 国内下载及连接管理器与通用 Steam 规则重叠，优先直连。
-- RULE-SET,steamCN,DIRECT
-- RULE-SET,steam,Steam
+- RULE-SET,gameplatform,游戏平台
 - RULE-SET,msServe,微软服务
   # 中国大陆及私有网络直连（含国内 IPv6）。
 - RULE-SET,ChinaMedia,DIRECT
 - RULE-SET,ChinaDomain,DIRECT
 - RULE-SET,ChinaCompanyIp,DIRECT
+- RULE-SET,ChinaIp,DIRECT
+- RULE-SET,ChinaIpv6,DIRECT
 - RULE-SET,private,DIRECT
 - RULE-SET,direct,DIRECT
   # 境外与受限站点交给代理模式。
@@ -549,7 +554,5 @@ rules:
 - RULE-SET,gfw,代理模式
 - RULE-SET,greatfire,代理模式
 - RULE-SET,proxyGFW,代理模式
-- RULE-SET,ChinaIp,DIRECT
-- RULE-SET,ChinaIpv6,DIRECT
   # 未命中流量统一兜底。
 - MATCH,漏网之鱼
