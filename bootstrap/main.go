@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -61,17 +63,33 @@ func (w worker) check(ctx context.Context, nodes []object) bool {
 	return exec.CommandContext(test, w.core, "-t", "-d", w.dir, "-f", filepath.Join(w.dir, "check.yaml")).Run() == nil
 }
 func (w worker) through(ctx context.Context, n object) (feed, error) {
-	// Never send a subscription to an already-running 7892 listener.
-	l, e := net.Listen("tcp4", "127.0.0.1:7892")
-	if e != nil {
-		l, e = net.Listen("tcp4", "127.0.0.1:0")
+	// Probe both protocols. An existing local mixed port belongs to another
+	// listener, even if it is the production core on this same device.
+	port := 0
+	addr := ""
+	for trial := 0; trial < 12; trial++ {
+		target := "127.0.0.1:0"
+		if trial == 0 {
+			target = "127.0.0.1:7892"
+		}
+		l, e := net.Listen("tcp4", target)
+		if e != nil {
+			continue
+		}
+		u, e := net.ListenPacket("udp4", l.Addr().String())
+		if e == nil {
+			port = l.Addr().(*net.TCPAddr).Port
+			addr = l.Addr().String()
+			u.Close()
+		}
+		l.Close()
+		if port != 0 {
+			break
+		}
 	}
-	if e != nil {
+	if port == 0 {
 		return feed{}, failed
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	addr := l.Addr().String()
-	l.Close()
 	auth := "micatty:" + nonce()
 	// This isolated core has a single egress. Redirects also use that egress.
 	proxy := object{"mode": "rule", "allow-lan": false, "bind-address": "127.0.0.1", "mixed-port": port,
@@ -93,6 +111,20 @@ func (w worker) through(ctx context.Context, n object) (feed, error) {
 		case <-ctx.Done():
 			return feed{}, failed
 		case <-time.After(100 * time.Millisecond):
+		}
+		if runtime.GOOS == "android" || runtime.GOOS == "linux" {
+			table, err := readSockets("/proc", cmd.Process.Pid)
+			if err != nil {
+				return feed{}, err
+			}
+			a := endpoint{host: "127.0.0.1", port: port}
+			own, foreign := table.owners(a, true)
+			if foreign {
+				return feed{}, failed
+			}
+			if !own {
+				continue
+			}
 		}
 		c, err := net.DialTimeout("tcp4", addr, 100*time.Millisecond)
 		if err == nil {
@@ -198,27 +230,56 @@ func (w worker) prepare(ctx context.Context, raw, mode string) error {
 }
 
 // Require at least one real in-memory proxy before the shell commits.
-func active(r io.Reader) bool {
-	var v struct{ Proxies []struct{ Name string } }
+func activeCount(r io.Reader) int {
+	var v struct{ Proxies []struct{ Name, Type string } }
 	if json.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&v) != nil {
-		return false
+		return 0
 	}
+	count := 0
 	for _, n := range v.Proxies {
-		if n.Name != "" && n.Name != "COMPATIBLE" {
-			return true
+		name := strings.TrimSpace(n.Name)
+		switch strings.ToUpper(name) {
+		case "", "COMPATIBLE", "DIRECT", "REJECT", "PASS":
+			continue
+		}
+		switch strings.ToLower(n.Type) {
+		case "compatible", "direct", "reject", "pass":
+			continue
+		}
+		if !tip.MatchString(name) && !relayName.MatchString(name) {
+			count++
 		}
 	}
-	return false
+	return count
 }
+func active(r io.Reader) bool { return activeCount(r) > 0 }
 func run() error {
+	if len(os.Args) >= 2 && os.Args[1] == "ports" {
+		return portCommand(os.Args[2:])
+	}
 	if len(os.Args) == 2 && os.Args[1] == "active" {
-		if active(os.Stdin) {
+		if count := activeCount(os.Stdin); count > 0 {
+			fmt.Printf("effective_nodes=%d\n", count)
 			return nil
 		}
 		return failed
 	}
+	if len(os.Args) == 3 && os.Args[1] == "provider-id" {
+		raw, err := os.ReadFile(os.Args[2])
+		if err != nil {
+			return layout
+		}
+		doc, err := document(raw)
+		if err != nil {
+			return err
+		}
+		if link := get(provider(doc), "url"); link != "" {
+			fmt.Printf("%x\n", sha256.Sum256([]byte(link)))
+		}
+		return nil
+	}
 	if len(os.Args) == 2 && os.Args[1] == "version" {
-		fmt.Println("stage2-v1")
+		fmt.Println("stage2-v2")
 		return nil
 	}
 	if len(os.Args) != 6 {

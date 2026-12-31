@@ -1,10 +1,11 @@
 #!/system/bin/sh
 
-# Transactional Mihomo 2.6-RC2.5.1 dual-stack upgrade.
+# Transactional Mihomo 2.6-RC2.7 dual-stack upgrade.
 # Default: install, restart, verify, and automatically roll back on failure.
 # Use --stage-only to install without restarting the currently running service.
 
 set -u
+umask 077
 
 D=$(dirname "$0")
 . "$D/scripts/env.sh" || exit 1
@@ -12,7 +13,7 @@ SCRIPTS=$BASE/scripts
 INSTALL_LOCK=$BASE/run/install-v26.lock
 BACKEND_LOCK=$BASE/run/ufi-backend.lock
 LAST_BACKUP=$BASE/run/last-v26-upgrade-backup
-FILES='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh stage2'
+FILES='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh stage2 frontend.js'
 STAGE_HELPER="$BASE/run/.stage2-new.$$"
 BACKUP_READY=0
 BACKUP_DIR=''
@@ -25,6 +26,7 @@ say() { printf '%s\n' "$*"; }
 
 release_lock() {
   rm -f "$STAGE_HELPER"
+  if [ -n "${PORT_CHECK:-}" ]; then rm -f "$PORT_CHECK"; fi
   if [ -n "$NEW_CORE" ]; then rm -f "$NEW_CORE"; fi
   if [ "$HAVE_BACKEND_LOCK" -eq 1 ]; then
     rm -f "$BACKEND_LOCK/pid" 2>/dev/null || true
@@ -34,12 +36,27 @@ release_lock() {
   rmdir "$INSTALL_LOCK" 2>/dev/null || true
 }
 
-discard_upgrade_backup() {
+retain_upgrade_backup() {
   # Only the copy created by this invocation; older user backups are untouched.
   case "$BACKUP_DIR" in "$BASE"/backups/upgrade-v26-[0-9]*) ;; *) return 1 ;; esac
   [ ! -L "$BACKUP_DIR" ] || return 1
   if [ "$(sed -n '1p' "$LAST_BACKUP" 2>/dev/null || true)" = "$BACKUP_DIR" ]; then rm -f "$LAST_BACKUP"; fi
-  rm -rf "$BACKUP_DIR"
+  # Keep exactly one version for manual rollback, including a replaced core.
+  previous=$BASE/backups/micatty-previous
+  [ ! -L "$previous" ] || return 1
+  [ ! -e "$previous" ] || [ -f "$previous/verified" ] || return 1
+  for item in $FILES .mihomo-previous; do
+    if [ -s "$BACKUP_DIR/$item" ]; then
+      sha256sum < "$BACKUP_DIR/$item" > "$BACKUP_DIR/$item.sha" || return 1
+    fi
+  done
+  touch "$BACKUP_DIR/verified" || return 1
+  if [ -d "$previous" ]; then mv "$previous" "$BACKUP_DIR.old" || return 1; fi
+  if ! mv "$BACKUP_DIR" "$previous"; then
+    if [ -d "$BACKUP_DIR.old" ]; then mv "$BACKUP_DIR.old" "$previous"; fi
+    return 1
+  fi
+  if [ -d "$BACKUP_DIR.old" ]; then rm -rf "$BACKUP_DIR.old"; fi
 }
 
 acquire_lock() {
@@ -109,7 +126,9 @@ die() {
     fi
     if restore_files; then
       if [ "$RESTORE_RUNTIME" -eq 1 ] && [ "$KEEP_CORE" -eq 0 ]; then
-        if sh "$SCRIPTS/start.sh"; then
+        RESTORE_OPTION=
+        if grep -q -- '--ports-planned' "$SCRIPTS/start.sh"; then RESTORE_OPTION=--ports-planned; fi
+        if sh "$SCRIPTS/start.sh" $RESTORE_OPTION; then
           say '已恢复升级前脚本与服务。' >&2
         else
           say "ERROR: 旧版脚本已恢复，重新启动失败。备份位于 $BACKUP_DIR" >&2
@@ -125,6 +144,7 @@ die() {
 source_for() {
   case "$1" in
     stage2) printf '%s\n' "$STAGE_HELPER" ;;
+    frontend.js) printf '%s/frontend.js\n' "$D" ;;
     ufi-backend.sh) printf '%s/ufi-backend.sh\n' "$D" ;;
     *) printf '%s/scripts/%s\n' "$D" "$1" ;;
   esac
@@ -175,14 +195,15 @@ acquire_lock
 trap release_lock EXIT
 trap 'die "升级被中断"' HUP INT TERM
 lock_backend
+[ ! -f "$BASE/run/config-transaction/active" ] || die "存在未完成的配置操作，请先在旧管理器重启服务进行恢复"
 
 say '== 升级预检 =='
 unpack_mihomo "$D/stage2.gz" "$STAGE_HELPER" || die '二阶段工具解压失败'
-[ "$("$STAGE_HELPER" version)" = stage2-v1 ] || die '二阶段工具自检失败'
+[ "$("$STAGE_HELPER" version)" = stage2-v2 ] || die '二阶段工具自检失败'
 for NAME in $FILES; do
   SOURCE=$(source_for "$NAME")
   [ -f "$SOURCE" ] || die "升级包缺少 $SOURCE"
-  [ "$NAME" = stage2 ] || sh -n "$SOURCE" || die "$NAME 语法校验失败"
+  [ "$NAME" = stage2 ] || [ "$NAME" = frontend.js ] || sh -n "$SOURCE" || die "$NAME 语法校验失败"
   say "OK: $NAME"
 done
 
@@ -218,6 +239,17 @@ if [ "$UPDATE_CORE" -eq 1 ]; then
   fi
 fi
 if [ "$PENDING_UPGRADE" -eq 0 ]; then
+  if [ "$STAGE_ONLY" -eq 0 ]; then
+    PORT_CHECK=$(mktemp "$BASE/run/.portcheck.XXXXXXXX") || die '无法创建端口预检副本'
+    cat "$CFG" > "$PORT_CHECK" || die '无法复制预检配置'
+    CHECK_PID=$(read_first_line "$PIDFILE") || CHECK_PID=0
+    if ! is_mihomo_pid "$CHECK_PID"; then CHECK_PID=0; fi
+    [ -s "$PORT_CHECK" ] || die '端口预检副本为空，未停止现有服务'
+    PORT_RESULT=$("$STAGE_HELPER" ports plan "$PORT_CHECK" "$CHECK_PID" 2>&1) ||
+      die "端口预检未通过，未停止现有服务。$PORT_RESULT"
+    rm -f "$PORT_CHECK"
+    PORT_CHECK=
+  fi
   "$CHECK_BIN" -t -d "$BASE" -f "$CFG" || die '内核未通过现有配置校验'
 else
   say 'INFO: 待配置后端保留订阅占位符；跳过尚无法执行的 Mihomo 配置校验。'
@@ -258,24 +290,25 @@ for NAME in $FILES; do
   SOURCE=$(source_for "$NAME")
   TEMP=$SCRIPTS/.$NAME.new.$$
   cp "$SOURCE" "$TEMP" || die "复制 $NAME 失败"
-  chmod 700 "$TEMP" || die "设置 $NAME 权限失败"
+  MODE=700; [ "$NAME" != frontend.js ] || MODE=600
+  chmod "$MODE" "$TEMP" || die "设置 $NAME 权限失败"
   mv "$TEMP" "$SCRIPTS/$NAME" || die "安装 $NAME 失败"
 done
 
-say 'Beta 2.6-RC2.5.1 脚本已安装，沿用现有配置。'
+say 'Beta 2.6-RC2.7 脚本已安装，沿用现有配置。'
 
 if [ "$PENDING_UPGRADE" -eq 1 ]; then
   BACKUP_READY=0
   KEEP_CORE=0
-  discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
+  retain_upgrade_backup || say 'WARN: 无法建立手动回退点'
   say '待配置后端升级完成；保持 Mihomo 停止，不设置开机自启。'
   exit 0
 fi
 
 if [ "$STAGE_ONLY" -eq 1 ]; then
   BACKUP_READY=0
-  discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
-  say '已按 stage-only 模式保留当前进程。下次重启 Mihomo 时启用 RC2.5.1 脚本。'
+  retain_upgrade_backup || say 'WARN: 无法建立手动回退点'
+  say '已按 stage-only 模式保留当前进程。下次重启 Mihomo 时启用 RC2.7 脚本。'
   exit 0
 fi
 
@@ -287,7 +320,7 @@ if OUTPUT=$(sh "$SCRIPTS/ufi-backend.sh" restart --upgrade "$$" 2>&1); then
   KEEP_CORE=0
   say "$OUTPUT"
   say '升级成功：IPv4 与 IPv6 TProxy 健康检查均已通过。'
-  discard_upgrade_backup || say 'WARN: 临时升级副本未能清理'
+  retain_upgrade_backup || say 'WARN: 无法建立手动回退点'
   exit 0
 fi
 

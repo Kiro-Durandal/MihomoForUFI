@@ -8,10 +8,43 @@ LOG=$BASE/logs/mihomo.log
 PIDFILE=$BASE/run/mihomo.pid
 PENDING_MARKER=$BASE/run/setup-pending
 
-LAN_IF=br0
-LAN_NET4=192.168.0.0/24
-TPROXY_PORT=7894
-DNS_PORT=1053
+# Select a private, directly attached hotspot subnet. Explicit overrides
+# must match an address on that interface. Never source the settings file.
+hotspot_pairs() {
+  ip -o -4 addr show 2>/dev/null | awk '
+    $3=="inet" && $2~/^[a-zA-Z0-9_.:@-]+$/ {
+      split($2,dev,"@");split($4,a,"/");p=a[2]+0
+      if(p<8 || p>30 || split(a[1],v,".")!=4)next
+      if(!(v[1]==10 || (v[1]==192 && v[2]==168) || (v[1]==172 && v[2]>=16 && v[2]<=31)))next
+      ip=0;for(i=1;i<=4;i++)ip=ip*256+v[i]
+      step=2^(32-p);net=int(ip/step)*step
+      cidr=sprintf("%d.%d.%d.%d/%d",int(net/16777216),int(net/65536)%256,int(net/256)%256,net%256,p)
+      rank=dev[1]=="br0"?1:dev[1]~/^(ap|swlan|softap|wlan[0-9]+_ap|br|wifiap)[0-9]*$/?2:dev[1]~/^wlan[0-9]+$/&&ip-net==1?3:9
+      print dev[1],cidr,rank
+    }'
+}
+resolve_hotspot() {
+  requested=
+  if [ -s "$BASE/config/hotspot.conf" ]; then
+    IFS= read -r requested < "$BASE/config/hotspot.conf" || return 1
+  fi
+  pair=$(hotspot_pairs | awk -v target="$requested" '
+    BEGIN {best=9}
+    target!="" {if($1" "$2==target){print target;exit};next}
+    $3<best {best=$3;answer=$1" "$2;ambiguous=0;next}
+    $3==best && answer!=$1" "$2 {ambiguous=1}
+    END{if(target=="" && !ambiguous && best<9)print answer}')
+  [ -n "$pair" ] || return 1
+  LAN_IF=${pair%% *}; LAN_NET4=${pair#* }; LAN_NET=$LAN_NET4
+}
+LAN_IF=
+LAN_NET4=
+resolve_hotspot || true
+MIXED_PORT=
+TPROXY_PORT=
+TPROXY_LISTEN=
+DNS_PORT=
+CONTROL_PORT=
 
 MARK=0x40000000
 MARK_MASK=0x40000000
@@ -102,18 +135,37 @@ is_mihomo_pid() {
   [ "$ARGV0" = "$BIN" ]
 }
 
-# ss column 5 names the local socket. A remote port does not count as a listener.
+# Only decimal numbers cross the helper boundary. The final field identifies the configured wildcard.
+port_helper() {
+  "$BASE/scripts/stage2" ports "$@"
+}
+
+load_ports() {
+  PORT_VALUES=$(port_helper show "$CFG" 0) || return 1
+  case "$PORT_VALUES" in *[!0-9\ ]*) return 1 ;; esac
+  set -- $PORT_VALUES
+  [ "$#" -eq 5 ] || return 1
+  case "$5" in
+    4) TPROXY_LISTEN=0.0.0.0 ;;
+    6) TPROXY_LISTEN=:: ;;
+    *) return 1 ;;
+  esac
+  MIXED_PORT=$1
+  TPROXY_PORT=$2
+  DNS_PORT=$3
+  CONTROL_PORT=$4
+}
+
 listeners_ready() {
-  ss -lntu 2>/dev/null | awk -v proxy="$TPROXY_PORT" -v dns="$DNS_PORT" -v ctl="$1" '
-    $1 == "tcp" || $1 == "udp" {
-      port=$5; sub(/^.*:/, "", port)
-      if (port == proxy) proxied[$1]=1
-      if (port == dns) resolved[$1]=1
-      if ($1 == "tcp" && port == ctl) controller=1
-    }
-    END {
-      exit !(proxied["tcp"] && proxied["udp"] && resolved["tcp"] && resolved["udp"] &&
-             (ctl == "" || controller))
-    }
-  '
+  LISTENER_PID=$(read_first_line "$PIDFILE") || return 1
+  is_mihomo_pid "$LISTENER_PID" || return 1
+  port_helper verify "$CFG" "$LISTENER_PID" || return 1
+  is_mihomo_pid "$LISTENER_PID"
+}
+
+print_ports() {
+  load_ports || return 1
+  printf 'tproxy_listen=%s\n' "$TPROXY_LISTEN"
+  printf 'mixed_port=%s\ntproxy_port=%s\ndns_port=%s\ncontroller_port=%s\n' \
+    "$MIXED_PORT" "$TPROXY_PORT" "$DNS_PORT" "$CONTROL_PORT"
 }

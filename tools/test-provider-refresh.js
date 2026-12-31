@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
-const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), 'utf8');
+const frontend = fs.readFileSync(path.join(root, 'frontend/manager.js'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'ufi-backend.sh'), 'utf8');
 for (const id of ['start', 'config_test', 'backup_create', 'backup_manage', 'provider_check', 'diagnostic', 'xd_open', 'xd_toggle', 'controller_check', 'xd_upgrade', 'controller_9099']) {
   assert.doesNotMatch(frontend, new RegExp(`id="mi_${id}"`), id);
@@ -19,7 +19,8 @@ for (const name of modalNames) assert.ok(!buttonIds.includes(name), `modal ID co
 assert.match(frontend, /name: 'mi_controller_settings_dialog'/);
 assert.match(frontend, /name: 'mi_subscription_dialog'/);
 assert.match(frontend, /true, true, oldHash/);
-assert.match(frontend, /await readProviderSummary/);
+assert.match(frontend, /applied.receipt.effective_nodes/);
+assert.match(frontend, /input.value = pending \? '' : location.currentUrl/);
 assert.match(backend, /-X PUT/);
 assert.match(backend, /\/configs\?force=true/);
 assert.match(backend, /\/providers\/proxies\/main/);

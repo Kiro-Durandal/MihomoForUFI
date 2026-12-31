@@ -8,6 +8,7 @@ D=$(dirname "$0")
 case "${1:-}" in
   '') CONFIG_VALIDATED=0 ;;
   --validated-config) CONFIG_VALIDATED=1 ;;
+  --ports-planned) CONFIG_VALIDATED=2 ;;
   *) echo "Unknown start option: $1" >&2; exit 1 ;;
 esac
 
@@ -33,7 +34,7 @@ trim_log_before_start() {
 mkdir -p "$BASE/bin" "$BASE/config" "$BASE/providers" "$BASE/logs" "$BASE/run" || exit 1
 [ -x "$BIN" ] || { echo "Missing executable: $BIN"; exit 1; }
 [ -f "$CFG" ] || { echo "Missing config: $CFG"; exit 1; }
-[ ! -f "$PENDING_MARKER" ] || [ "$CONFIG_VALIDATED" -eq 1 ] || { echo 'Configuration is pending.' >&2; exit 1; }
+[ ! -f "$PENDING_MARKER" ] || [ "$CONFIG_VALIDATED" -eq 2 ] || { echo 'Configuration is pending.' >&2; exit 1; }
 
 if [ -f "$PIDFILE" ]; then
   P=$(read_first_line "$PIDFILE") || P=''
@@ -56,9 +57,11 @@ for PROC_DIR in /proc/[0-9]*; do
   fi
 done
 
-if [ "$CONFIG_VALIDATED" -eq 0 ]; then
-  "$BIN" -t -d "$BASE" -f "$CFG" || exit 1
-fi
+# All cold starts go through the serialized preflight and rollback path.
+case "$CONFIG_VALIDATED" in
+  0) exec sh "$D/ufi-backend.sh" restart ;;
+  1) exec sh "$D/ufi-backend.sh" restart --validated-config ;;
+esac
 trim_log_before_start || { echo "Failed to trim oversized Mihomo log" >&2; exit 1; }
 
 nohup "$BIN" -d "$BASE" -f "$CFG" </dev/null >>"$LOG" 2>&1 &
@@ -69,17 +72,17 @@ WAIT_TRY=0
 while [ "$WAIT_TRY" -lt 30 ]; do
   sleep 1
   if ! is_mihomo_pid "$P"; then break; fi
-  if listeners_ready ''; then READY=1; break; fi
+  if listeners_ready 2>/dev/null; then READY=1; break; fi
   WAIT_TRY=$((WAIT_TRY + 1))
 done
 
 if [ "$READY" -ne 1 ]; then
-  tail -n 80 "$LOG" 2>/dev/null || true
+  listeners_ready || true
   if is_mihomo_pid "$P"; then
     kill "$P" 2>/dev/null || true
   fi
   rm -f "$PIDFILE"
-  echo 'Mihomo did not expose the TProxy and DNS listeners within 30 seconds.' >&2
+  echo 'ERROR: 未确认 Mixed、TProxy、DNS 和控制器监听属于本次启动的 Mihomo，未启用转发。' >&2
   exit 1
 fi
 

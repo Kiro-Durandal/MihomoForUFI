@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
-const frontend = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), 'utf8');
+const frontend = fs.readFileSync(path.join(root, 'frontend/manager.js'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'ufi-backend.sh'), 'utf8');
 const shellQuote = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -22,9 +22,9 @@ const parseKeyValue = (text) => Object.fromEntries(String(text).split(/\r?\n/)
 const { sha256Bytes, configFileSha256 } = new Function(
   `${section('  const sha256Bytes =', '  const showTextModal =')}; return { sha256Bytes, configFileSha256 };`,
 )();
-const makeRunBackend = (adapter, backendPath = '/mock/backend.sh') => new Function('runShellWithRoot', 'shellQuote', 'BACKEND',
+const makeRunBackend = (adapter, backendPath = '/mock/backend.sh') => new Function('runShellWithRoot', 'shellQuote', 'BACKEND', 'configFileSha256',
   `${section('  const ACTIONS =', '  const getLanIp =')}; return runBackend;`,
-)(adapter, shellQuote, backendPath);
+)(adapter, shellQuote, backendPath, configFileSha256);
 const markerOf = (command) => {
   const marker = command.match(/__MI_BACKEND_EXIT_\d+_\d+__/);
   assert.ok(marker, 'every invocation must have a unique completion marker');
@@ -46,7 +46,7 @@ async function frontendTests() {
   const ok = makeRunBackend(async (command) => {
     const marker = markerOf(command);
     assert.ok(!markers.has(marker)); markers.add(marker);
-    return { success: true, content: `${rawConfig}\n${marker}=0\n` };
+    return { success: true, content: `${marker}BEGIN${rawConfig.replaceAll('\r','%0D')}${marker}=0:${hash(rawConfig)}\n` };
   });
   assert.equal(await ok('config-read'), rawConfig, 'receipt stripping must preserve config newlines');
   assert.equal(await ok('config-read'), rawConfig);
@@ -117,6 +117,17 @@ async function backendTests() {
   }
   ACTION="\${1:-}"`);
   const scriptHeader = `#!/bin/sh\nBASE=${shellQuote(p + '/backend')}\n`;
+  const portsStub = `
+    if [ "$1" = provider-id ]; then grep 'url:' "$2" || :; exit 0; fi
+    if [ "$1" = active ]; then cat >/dev/null; [ ! -e "$BASE/no-active" ] || exit 1; echo effective_nodes=1; exit 0; fi
+    [ "$1" != ports ] || {
+      if [ "$2" = plan ] && [ -f "$BASE/conflict" ]; then echo '控制器 TCP 9099 已被占用' >&2; exit 1; fi
+      if [ "$2" = plan ] && [ -f "$BASE/move" ]; then printf '# remapped\\n' >> "$3"; fi
+      if [ "$2" = show ]; then echo 17890 17891 17892 9099 4; else echo 17890 17891 17892 9099; fi
+      exit 0
+    }
+  `;
+  write('backend/scripts/stage2', scriptHeader + portsStub);
   write('backend.sh', shim);
   const envSource = fs.readFileSync(path.join(root, 'scripts/env.sh'), 'utf8');
   write('backend/scripts/env.sh', envSource.replace(/^BASE=.*$/m, "BASE='./backend'"));
@@ -124,11 +135,13 @@ async function backendTests() {
   // The bundled Windows Git shell omits sha256sum. Use Node as its fixture
   // provider; Linux CI runs the real system sha256sum unchanged.
   if (process.platform === 'win32') write('sha256sum', `#!/bin/sh\nexec ${shellQuote(process.execPath.replaceAll('\\', '/'))} -e 'const fs=require("node:fs"), c=require("node:crypto"); process.stdout.write(c.createHash("sha256").update(fs.readFileSync(0)).digest("hex")+"  -\\n");'\n`);
+  // The bundled Git shell lacks chmod. NTFS fixtures have no POSIX permission bits.
+  if (process.platform === 'win32') write('chmod', '#!/bin/sh\n[ -f "$2" ]\n');
   if (process.platform === 'win32') write('ln', `#!/bin/sh\nexec ${shellQuote(process.execPath.replaceAll('\\', '/'))} ${shellQuote(path.join(__dirname, 'windows-test-symlink.js').replaceAll('\\', '/'))} "$@"\n`);
   write('backend/bin/mihomo', scriptHeader + `printf 'configuration test successful\\n'\n[ ! -f "$BASE/test-fail" ]\n`);
   write('backend/scripts/start.sh', scriptHeader + `printf 'start:%s\\n' "$*" >> "$BASE/calls"\n[ ! -f "$BASE/start-fail" ]\n`);
   write('backend/scripts/stop.sh', scriptHeader + `printf 'stop\\n' >> "$BASE/calls"\n`);
-  write('curl', scriptHeader + `case "$*" in\n  *'/configs?force=true'*) printf 'reload\\n' >> "$BASE/calls"; if [ -f "$BASE/reload-fail" ]; then printf '400'; elif [ -f "$BASE/no-reload" ]; then printf '404'; else printf '204'; fi ;;\n  *) printf 'refresh\\n' >> "$BASE/calls"; if [ -f "$BASE/refresh-fail" ]; then printf '500'; else printf '204'; fi ;;\nesac\n`);
+  write('curl', scriptHeader + `case "$*" in\n  *'/configs?force=true'*) printf 'reload\\n' >> "$BASE/calls"; if [ -f "$BASE/reload-fail" ]; then printf '400'; elif [ -f "$BASE/no-reload" ]; then printf '404'; else printf '204'; fi ;;\n  *'-X PUT'*) mkdir -p "$BASE/providers"; echo refreshed > "$BASE/providers/main.yaml"; printf 'refresh\\n' >> "$BASE/calls"; if [ -f "$BASE/refresh-fail" ]; then printf '500'; else printf '204'; fi ;;\n  *) echo status ;;\nesac\n`);
   const config = (version, url = 'https://example.invalid/old') => `# ${version}\r\nexternal-controller: 0.0.0.0:9099\r\nsecret: 123456\r\ndns:\r\n  fake-ip-filter:\r\n    - ${version}.invalid\r\n  default-nameserver:\r\n    - ${version === 'old' ? '223.6.6.6' : '119.29.29.29'}\r\n  nameserver:\r\n    - https://${version}.invalid/dns-query\r\n  proxy-server-nameserver:\r\n    - https://${version}.invalid/proxy-query\r\n  direct-nameserver:\r\n    - https://${version}.invalid/direct-query\r\nproxy-providers:\r\n  main:\r\n    url: ${url}\r\n`;
   const old = config('old'), changed = config('new');
   const cfgPath = path.join(fixture, 'backend/config/config.yaml');
@@ -143,7 +156,7 @@ async function backendTests() {
       if (name === 'config.yaml' || name === 'current' || /^MiConfig-\d{12}\.yaml$/.test(name)) fs.rmSync(path.join(path.dirname(cfgPath), name), { force: true });
     }
     write('backend/config/config.yaml', old);
-    for (const name of ['calls', 'test-fail', 'start-fail', 'health-fail', 'tamper', 'refresh-fail', 'live', 'reload-fail', 'no-reload', 'run/main-refresh-pending']) {
+    for (const name of ['calls', 'move', 'conflict', 'test-fail', 'start-fail', 'health-fail', 'tamper', 'refresh-fail', 'live', 'reload-fail', 'no-reload', 'run/main-refresh-pending']) {
       fs.rmSync(path.join(fixture, 'backend', name), { force: true });
     }
   };
@@ -154,7 +167,21 @@ async function backendTests() {
   };
   try {
     reset();
-    let result = apply(changed);
+    write('backend/conflict','1');
+    let result=apply(changed);
+    assert.equal(result.status,1); assert.match(result.stderr,/9099/);
+    assert.equal(readCfg(),old); assert.equal(calls(),'');
+    reset(); write('backend/move','1'); write('backend/live','1');
+    result=apply(changed);
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(parseKeyValue(result.stdout).ports_changed,'1');
+    assert.equal(parseKeyValue(result.stdout).apply_mode,'restart');
+    assert.equal(parseKeyValue(result.stdout).upload_sha256,hash(changed));
+    assert.equal(parseKeyValue(result.stdout).config_sha256,hash(changed+'# remapped\n'));
+    reset(); write('backend/move','1'); write('backend/health-fail','1');
+    result=apply(changed); assert.equal(result.status,1); assert.equal(readCfg(),old);
+    reset();
+    result = apply(changed);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(readCfg(), changed, 'all five DNS fields and CRLF must exactly match upload');
     assert.equal(parseKeyValue(result.stdout).config_sha256, hash(Buffer.from(changed)));
@@ -190,6 +217,11 @@ async function backendTests() {
     assert.equal(result.status, 0, result.stderr); assert.match(calls(), /refresh/);
     assert.equal(parseKeyValue(result.stdout).main_refreshed, '1', 'dispatcher must forward AUTO_REFRESH_MAIN');
 
+    reset(); write('backend/providers/main.yaml','last valid'); write('backend/no-active','1');
+    result=apply(changed,'REFRESH_MAIN');
+    assert.equal(result.status,1);assert.equal(readCfg(),old);assert.match(result.stderr,/有效节点/);
+    assert.equal(fs.readFileSync(path.join(fixture,'backend/providers/main.yaml'),'utf8'),'last valid');
+    fs.rmSync(path.join(fixture,'backend/no-active'));
     reset(); write('backend/refresh-fail', '1'); result = apply(changed, 'REFRESH_MAIN');
     assert.equal(result.status, 1); assert.equal(readCfg(), old); assert.match(result.stderr, /main 订阅刷新失败/);
 
@@ -223,10 +255,22 @@ async function backendTests() {
     reset(); write('backend/live', '1'); write('backend/no-reload', '1'); result = apply(changed);
     assert.equal(result.status, 0, result.stderr); assert.equal(parseKeyValue(result.stdout).apply_mode, 'restart');
 
+    // Cold boot/restart path reuses the checked ports or restores the file.
+    const restart = () => spawnSync(shell,['./backend.sh','restart'],
+      {cwd:fixture,encoding:'utf8',timeout:25000,windowsHide:true,env:testEnv});
+    reset(); write('backend/move','1'); result=restart();
+    assert.equal(result.status,0,result.stdout+result.stderr);
+    assert.equal(readCfg(),old+'# remapped\n');
+    reset(); write('backend/move','1'); write('backend/health-fail','1'); result=restart();
+    assert.equal(result.status,1); assert.equal(readCfg(),old);
+    reset(); write('backend/conflict','1'); result=restart();
+    assert.equal(result.status,1); assert.equal(readCfg(),old); assert.equal(calls(),'');
+    console.log('PASS controller preflight, port-only restart, apply + restart rollback');
+
     // Exercise prepared-cache transactions without calling a network or a device.
     const cache = 'main-stage2-0123456789abcdef01234567.yaml';
     const seeded = changed + '# ' + cache + '\n';
-    write('backend/scripts/stage2', scriptHeader + `
+    write('backend/scripts/stage2', scriptHeader + portsStub + `
       if [ "$1" = active ]; then cat >/dev/null; [ ! -e "$BASE/no-active" ]; exit $?; fi
       [ "$1" = STAGE_TWO ] || exit 22
       cat "$2" > "$5/candidate"
@@ -272,6 +316,29 @@ async function backendTests() {
     await assert.rejects(makeRunBackend(rootShellAdapter, './backend.sh')('config-apply',
       ['./uploads/test.yaml', 'AUTO_REFRESH_MAIN', hash(Buffer.from(changed))]), /已尝试恢复操作前配置/);
     assert.equal(readCfg(), old);
+    reset();
+    const backendAction=(...args)=>spawnSync(shell,['./backend.sh',...args],{cwd:fixture,encoding:'utf8',timeout:30000,windowsHide:true,env:testEnv});
+    const journal='backend/run/config-transaction/';
+    for(const [name,body] of Object.entries({config:old,cache:'last valid',active:'',touched:'',old:'config.yaml\n',new:'MiConfig-202610032352.yaml\n'})) write(journal+name,body);
+    write('backend/config/config.yaml',changed);
+    write('backend/providers/main.yaml','broken');
+    result=backendAction('recover');assert.equal(result.status,0,result.stderr);
+    assert.equal(readCfg(),old);assert.equal(fs.readFileSync(path.join(fixture,'backend/providers/main.yaml'),'utf8'),'last valid');
+    assert.equal(fs.existsSync(path.join(fixture,journal)),false);
+    const dir='backend/backups/micatty-previous/';
+    write(dir+'verified','');
+    const scripts='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh stage2 frontend.js'.split(' ');
+    for(const name of scripts){
+      if(['stage2','frontend.js'].includes(name)) {write(dir+'.missing-'+name,'');continue;}
+      const body='#!/bin/sh\n# previous '+name+'\nexit 0\n'; write(dir+name,body);write(dir+name+'.sha',hash(Buffer.from(body))+'  -\n');
+    }
+    write(dir+'status.sh','invalid');
+    result=backendAction('rollback');assert.equal(result.status,1);assert.match(result.stderr,/回退文件校验失败/);
+    write(dir+'status.sh','#!/bin/sh\n# previous status.sh\nexit 0\n');
+    result=backendAction('rollback');assert.equal(result.status,0,result.stderr);
+    assert.match(fs.readFileSync(path.join(fixture,'backend/scripts/ufi-backend.sh'),'utf8'),/previous/);
+    assert.equal(readCfg(),old);assert.equal(fs.existsSync(path.join(fixture,dir)),false);
+    console.log('PASS journal recovery, corrupted rollback rejection and manual program rollback');
     console.log('PASS actual shell dispatcher, DNS-byte preservation, hash rejection, rollback and provider refresh');
   } finally {
     // Delete only this uniquely created fixture, never a computed broad root.

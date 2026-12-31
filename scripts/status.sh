@@ -14,22 +14,8 @@ else
 fi
 
 echo "== ports =="
-CONTROLLER_PORT=$(awk '
-  /^external-controller[[:space:]]*:/ {
-    value=$0
-    sub(/^[^:]*:[[:space:]]*/, "", value)
-    sub(/[[:space:]]+#.*/, "", value)
-    gsub(/^[[:space:]\047\"]+/, "", value)
-    gsub(/[[:space:]\047\"]+$/, "", value)
-    sub(/^.*:/, "", value)
-    print value
-    exit
-  }
-' "$CFG" 2>/dev/null || true)
-case "$CONTROLLER_PORT" in
-  ''|*[!0-9]*) ss -lntup 2>/dev/null | grep -E ':(7894|1053)[[:space:]]' || true ;;
-  *) ss -lntup 2>/dev/null | grep -E ":(7894|1053|$CONTROLLER_PORT)[[:space:]]" || true ;;
-esac
+print_ports || echo '端口配置不可用'
+if listeners_ready; then echo 'verified=1'; else echo 'verified=0'; fi
 
 echo "== IPv4 policy route =="
 ip rule show 2>/dev/null | grep "^$RULE_PREF:" || true

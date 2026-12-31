@@ -27,7 +27,7 @@ stop_one() {
 
 # Firewall cleanup must remain available even if the binary, configuration or
 # PID file is missing.
-"$D/firewall-stop.sh" || true
+"$D/firewall-stop.sh" || exit 1
 
 P=$(read_first_line "$PIDFILE") || P=''
 if is_mihomo_pid "$P"; then stop_one "$P" || exit 1; fi

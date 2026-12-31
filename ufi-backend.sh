@@ -1,8 +1,9 @@
 #!/system/bin/sh
-# Mihomo UFI-Tools backend 2.6-rc2.5.1
+# Mihomo UFI-Tools backend 2.6-rc2.7
 # Fixed-action backend: no eval, no arbitrary shell execution.
 
 set -u
+umask 077
 
 BASE=/data/f50-mihomo
 SCRIPTS=$BASE/scripts
@@ -18,6 +19,7 @@ UPLOAD_ROOT=/data/data/com.minikano.f50_sms/files/uploads
 MIHOMO_LOG=$LOG
 MIHOMO_PREVIOUS_LOG=$LOG.previous
 MAIN_REFRESH_PENDING=$RUN_DIR/main-refresh-pending
+JOURNAL=$RUN_DIR/config-transaction
 
 say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*" >&2; exit 1; }
@@ -38,11 +40,12 @@ release_lock() {
 acquire_lock() {
   [ -d "$RUN_DIR" ] || mkdir -p "$RUN_DIR" || die '无法创建后端运行目录'
   if mkdir "$LOCK_DIR" 2>/dev/null; then
-    printf '%s\n' "$$" > "$LOCK_DIR/pid"
+    printf '%s\n' "$$" > "$LOCK_DIR/pid" || { rmdir "$LOCK_DIR" 2>/dev/null; die '后端锁记录失败'; }
     trap release_lock EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    recover_config || die '未能恢复上次配置，已保留恢复文件'
     return 0
   fi
 
@@ -54,11 +57,12 @@ acquire_lock() {
 
   rm -rf "$LOCK_DIR" 2>/dev/null || true
   mkdir "$LOCK_DIR" 2>/dev/null || die "无法取得后端操作锁"
-  printf '%s\n' "$$" > "$LOCK_DIR/pid"
+  printf '%s\n' "$$" > "$LOCK_DIR/pid" || { rmdir "$LOCK_DIR" 2>/dev/null; die '后端锁记录失败'; }
   trap release_lock EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  recover_config || die '未能恢复上次配置，已保留恢复文件'
 }
 
 require_base() {
@@ -187,8 +191,7 @@ read_api_secret() {
 }
 
 ports_ready() {
-  CONTROLLER_PORT=$(controller_port) || return 1
-  listeners_ready "$CONTROLLER_PORT"
+  load_ports && listeners_ready
 }
 
 # Read each table once. Check both the chain contents and the PREROUTING
@@ -283,13 +286,34 @@ status_action() {
   UI=0
   [ -f "$BASE/ui/index.html" ] && UI=1
 
-  BACKEND_VERSION=2.6-rc2.5.1
+  BACKEND_VERSION=2.6-rc2.7
   VERSION=$(kernel_version) || VERSION=''
 
   IPV4=0
-  rules4_ready && IPV4=1
   IPV6=0
-  rules6_ready && IPV6=1
+  VERIFIED=0
+  if load_ports 2>/dev/null && [ "$RUNNING" = 1 ] && listeners_ready 2>/dev/null; then
+    VERIFIED=1
+    rules4_ready && IPV4=1
+    rules6_ready && IPV6=1
+  fi
+  if [ -s "$SCRIPTS/frontend.js" ]; then
+    UI_REV=$(awk 'NR==1 && $2=="MiCatty-UI" && $5~/^[0-9]+$/ {print $5;exit}' "$SCRIPTS/frontend.js")
+    say "ui_revision=${UI_REV:-0}"
+  else
+    say 'ui_revision=0'
+  fi
+  say "ports_verified=$VERIFIED"
+  say "lan_interface=$LAN_IF"
+  say "lan_network=$LAN_NET4"
+  if [ -s "$BASE/config/hotspot.conf" ]; then say 'lan_manual=1'; fi
+  if [ -f "$JOURNAL/active" ]; then say 'recovery_pending=1'; fi
+  if [ -f "$BASE/backups/micatty-previous/verified" ]; then say 'rollback=1'; fi
+  if [ "$VERIFIED" = 1 ] && port_helper verify6 "$CFG" "$PID" 2>/dev/null; then say 'ipv6_listener=1'; else say 'ipv6_listener=0'; fi
+  say "mixed_port=$MIXED_PORT"
+  say "tproxy_port=$TPROXY_PORT"
+  say "tproxy_listen=$TPROXY_LISTEN"
+  say "dns_port=$DNS_PORT"
   LOG_BYTES=$(file_size "$MIHOMO_LOG")
   BOOT_LOG_BYTES=$(file_size "$BOOT_LOG")
   CONTROLLER_ADDRESS=$(controller_address 2>/dev/null || true)
@@ -309,11 +333,8 @@ health_action() {
   say '== process =='
   if is_running; then say "running PID=$(pid_value)"; else say 'stopped'; fi
   say '== ports =='
-  CONTROLLER_PORT=$(controller_port 2>/dev/null || true)
-  case "$CONTROLLER_PORT" in
-    ''|*[!0-9]*) ss -lntu 2>/dev/null | grep -E ':(7894|1053)[[:space:]]' || true ;;
-    *) ss -lntu 2>/dev/null | grep -E ":(7894|1053|$CONTROLLER_PORT)[[:space:]]" || true ;;
-  esac
+  print_ports || say '端口配置不可用'
+  if listeners_ready; then say 'ports_verified=1'; else say 'ports_verified=0'; fi
   say '== ip rule =='
   ip rule show 2>/dev/null | grep "^$RULE_PREF:" || true
   ip -6 rule show 2>/dev/null | grep "^$RULE_PREF:" || true
@@ -342,6 +363,64 @@ stop_action() {
   say 'OK: Mihomo 已停止'
 }
 
+# Plan against the old PID before stopping a healthy service. The helper
+# may only edit a private copy. A pending restart never replaces the symlink.
+plan_ports() {
+  PORT_PID=$(pid_value)
+  if ! is_mihomo_pid "$PORT_PID"; then PORT_PID=0; fi
+  PORT_PLAN=$(port_helper plan "$1" "$PORT_PID" 2>&1) || die "端口预检失败，未替换配置。$PORT_PLAN"
+  case "$PORT_PLAN" in *[!0-9\ ]*) return 1 ;; esac
+  set -- $PORT_PLAN
+  [ "$#" -eq 4 ]
+}
+
+restart_planned() (
+  umask 077
+  DEST=$CFG
+  if [ -L "$CFG" ]; then DEST="$BASE/config/$CONFIG_TARGET"; fi
+  CANDIDATE=$(mktemp "$BASE/config/.ports.XXXXXXXX") || die '无法暂存端口配置'
+  PREVIOUS=
+  REPLACED=0
+  STOPPED=0
+  cleanup_restart() {
+    if [ "$STOPPED" = 1 ]; then "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true; fi
+    if [ "$REPLACED" = 1 ]; then
+      if [ "$(config_sha256 "$DEST")" = "$PLANNED_HASH" ] && mv -f "$PREVIOUS" "$DEST"; then
+        PREVIOUS=
+      else
+        say "ERROR: 配置有变化或恢复失败，保留原件 $PREVIOUS" >&2
+        PREVIOUS=
+      fi
+    fi
+    rm -f "$CANDIDATE"
+    if [ -n "$PREVIOUS" ]; then rm -f "$PREVIOUS"; fi
+  }
+  trap cleanup_restart EXIT
+  trap 'exit 1' HUP INT TERM
+  OLD_HASH=$(config_sha256 "$DEST") || die '无法校验原配置'
+  cp "$DEST" "$CANDIDATE" || die '无法复制端口配置'
+  plan_ports "$CANDIDATE" || die '端口预检失败，未停止现有服务'
+  PLANNED_HASH=$(config_sha256 "$CANDIDATE") || die '无法校验候选配置'
+  if [ "$OLD_HASH" != "$PLANNED_HASH" ] || [ "$1" = check ]; then
+    "$BIN" -t -d "$BASE" -f "$CANDIDATE" || die '配置校验失败，未停止现有服务'
+  fi
+  [ "$(config_sha256 "$CFG")" = "$OLD_HASH" ] || die '配置已变化，请重新操作'
+  "$SCRIPTS/stop.sh" || die '停止 Mihomo 失败'
+  STOPPED=1
+  if [ "$OLD_HASH" != "$PLANNED_HASH" ]; then
+    PREVIOUS=$(mktemp "$BASE/config/.before-ports.XXXXXXXX") || die '无法暂存原配置'
+    cp "$DEST" "$PREVIOUS" && [ "$(config_sha256 "$PREVIOUS")" = "$OLD_HASH" ] || die '端口切换前配置已变化'
+    mv -f "$CANDIDATE" "$DEST" || die '无法提交端口配置'
+    REPLACED=1
+  fi
+  "$SCRIPTS/start.sh" --ports-planned || die 'Mihomo 启动失败，未启用新端口'
+  wait_healthy || die '重启后归属或防火墙检查未通过'
+  REPLACED=0
+  STOPPED=0
+  print_ports
+  say 'OK: Mihomo 已重启且监听归属、双栈规则检查通过'
+)
+
 restart_action() {
   if [ "${1:-}" = '--upgrade' ]; then
     UPGRADE_PID=${2:-}
@@ -355,14 +434,10 @@ restart_action() {
   require_base
   require_configured
   case "${1:-}" in
-    '') "$BIN" -t -d "$BASE" -f "$CFG" || die '当前配置校验失败，未停止现有服务' ;;
-    --validated-config|--upgrade) ;;
+    '') restart_planned check ;;
+    --validated-config|--upgrade) restart_planned validated ;;
     *) die '重启选项无效' ;;
   esac
-  "$SCRIPTS/stop.sh" || die '停止 Mihomo 失败'
-  "$SCRIPTS/start.sh" --validated-config || die 'Mihomo 启动失败'
-  wait_healthy || die "重启后健康检查未通过"
-  say 'OK: Mihomo 已重启且健康检查通过'
 }
 
 boot_enable_action() {
@@ -404,18 +479,7 @@ config_sha256() {
 # Compare only the direct main.url field in this project's provider layout.
 # Keep the URL in process memory: never write it to logs or command output.
 main_url_field() {
-  awk '
-    /^proxy-providers:[[:space:]]*(#.*)?$/ { providers=1; next }
-    providers && /^[^[:space:]#]/ { exit }
-    providers && /^  main:[[:space:]]*(#.*)?$/ { main=1; next }
-    main && /^  [^[:space:]#]/ { exit }
-    main && /^    url:[[:space:]]*/ {
-      sub(/^    url:[[:space:]]*/, "")
-      sub(/\r$/, "")
-      print
-      exit
-    }
-  ' "$1"
+  "$SCRIPTS/stage2" provider-id "$1"
 }
 
 # ApplyConfig updates DNS/rules/providers but excludes the controller.
@@ -424,7 +488,7 @@ reload_boundary() {
   awk '
     /^[^[:space:]#]/ { dns=0; block=0 }
     /^dns:[[:space:]]*/ { dns=1; next }
-    /^(external-controller[^:]*|secret|tproxy-port|ipv6|tun|interface-name|routing-mark):/ { block=1 }
+    /^(external-controller[^:]*|secret|listeners|tproxy-port|mixed-port|ipv6|tun|interface-name|routing-mark):/ { block=1 }
     block { print; next }
     dns && /^[[:space:]]+(listen|fake-ip-range|fake-ip-range6):/ { print }
   ' "$1"
@@ -480,6 +544,54 @@ stage_confirm() {
     | "$SCRIPTS/stage2" active
 }
 
+# The active marker is the commit boundary.
+recover_config() (
+  [ -f "$JOURNAL/active" ] || return 0
+  [ ! -L "$JOURNAL" ] && [ -s "$JOURNAL/config" ] || return 1
+  old=$(read_first_line "$JOURNAL/old") || return 1
+  new=$(read_first_line "$JOURNAL/new") || return 1
+  printf '%s' "$old" | grep -Eq '^(config|MiConfig-[0-9]{12})\.yaml$' || return 1
+  printf '%s' "$new" | grep -Eq '^MiConfig-[0-9]{12}\.yaml$' || return 1
+  if [ -f "$JOURNAL/touched" ]; then
+    "$SCRIPTS/stop.sh" >/dev/null 2>&1 || return 1
+    cp "$JOURNAL/config" "$JOURNAL/restore" && mv -f "$JOURNAL/restore" "$BASE/config/$old" || return 1
+    if [ "$old" != config.yaml ]; then
+      rm -f "$BASE/config/.current.$$"
+      ln -s "$old" "$BASE/config/.current.$$" && mv -f "$BASE/config/.current.$$" "$CFG" || return 1
+    fi
+    [ "$old" = "$new" ] || rm -f "$BASE/config/$new" || return 1
+  fi
+  if [ -f "$JOURNAL/cache" ]; then
+    [ ! -L "$BASE/providers" ] && mkdir -p "$BASE/providers" &&
+      cp "$JOURNAL/cache" "$JOURNAL/restore" && mv -f "$JOURNAL/restore" "$BASE/providers/main.yaml" || return 1
+  elif [ -f "$JOURNAL/no-cache" ]; then
+    [ ! -L "$BASE/providers" ] && rm -f "$BASE/providers/main.yaml" || return 1
+  fi
+  if [ -f "$JOURNAL/pending" ]; then touch "$PENDING_MARKER" || return 1; fi
+  if [ -f "$JOURNAL/refresh" ]; then touch "$MAIN_REFRESH_PENDING" || return 1
+  else rm -f "$MAIN_REFRESH_PENDING" || return 1; fi
+  if [ -f "$JOURNAL/touched" ] && [ -f "$JOURNAL/live" ] && [ ! -f "$JOURNAL/pending" ]; then
+    "$SCRIPTS/start.sh" --ports-planned >/dev/null 2>&1 || say 'WARN: 已恢复旧配置，请手动重启服务' >&2
+  fi
+  rm -f "$JOURNAL/active" && rm -rf "$JOURNAL" || return 1
+  say '已恢复上次提交前的配置和订阅缓存' >&2
+)
+prepare_journal() (
+  [ ! -L "$JOURNAL" ] && [ ! -f "$JOURNAL/active" ] || return 1
+  rm -rf "$JOURNAL" && mkdir "$JOURNAL" || return 1
+  cp "$CFG" "$JOURNAL/config" || return 1
+  printf '%s\n' "${OLD_CFG##*/}" > "$JOURNAL/old" && printf '%s\n' "$NEW_NAME" > "$JOURNAL/new" || return 1
+  if [ "$WAS_PENDING" = 1 ]; then touch "$JOURNAL/pending" || return 1; fi
+  if [ "$MAIN_PENDING_BEFORE" = 1 ]; then touch "$JOURNAL/refresh" || return 1; fi
+  if is_running || [ "$HOT_RELOAD" = 1 ]; then touch "$JOURNAL/live" || return 1; fi
+  if [ "$REFRESH_MAIN" = 1 ]; then
+    [ ! -L "$BASE/providers" ] && [ ! -L "$BASE/providers/main.yaml" ] || return 1
+    if [ -f "$BASE/providers/main.yaml" ]; then cp "$BASE/providers/main.yaml" "$JOURNAL/cache" || return 1
+    else touch "$JOURNAL/no-cache" || return 1; fi
+  fi
+  touch "$JOURNAL/active"
+)
+
 config_apply_action() {
   acquire_lock
   require_base
@@ -511,16 +623,16 @@ config_apply_action() {
   check_upload_path "$SOURCE"
 
   TEMP="$BASE/config/.MiConfig-upload.$$"
-  SAFETY="$BASE/config/.MiConfig-safety.$$"
   INDEX_TEMP="$BASE/config/.current.$$"
   RESTORE_TEMP="$BASE/config/.MiConfig-restore.$$"
   OLD_INDEX=$(readlink "$CFG" 2>/dev/null || true)
   OLD_CFG=$CFG
   if [ -n "$OLD_INDEX" ]; then OLD_CFG=$BASE/config/$OLD_INDEX; fi
-  KEEP_SAFETY=0
   CLEAN_SOURCE="$SOURCE"
 
   cleanup_apply() {
+    trap '' HUP INT TERM
+    recover_config || say 'ERROR: 自动恢复未完成，已保留现场，下次操作将重试' >&2
     if [ -n "$STAGE_DIR" ]; then
       case "$STAGE_DIR" in "$RUN_DIR"/sub.????????) rm -rf "$STAGE_DIR" ;; esac
     fi
@@ -528,7 +640,6 @@ config_apply_action() {
       rm -f "$STAGE_CACHE"
     fi
     rm -f "$TEMP" "$INDEX_TEMP" "$RESTORE_TEMP" "$CLEAN_SOURCE" 2>/dev/null || true
-    [ "$KEEP_SAFETY" -eq 1 ] || rm -f "$SAFETY" 2>/dev/null || true
   }
   trap 'cleanup_apply; release_lock' EXIT
   trap 'exit 129' HUP
@@ -546,22 +657,41 @@ config_apply_action() {
     [ "$CURRENT_SHA" = "$EXPECTED_OLD_SHA" ] || die '配置已被其他操作修改；未覆盖，请重新打开编辑窗口'
   fi
   REQUEST_SHA=$UPLOADED_SHA
+  PORTS_CHANGED=0
+  plan_ports "$TEMP" || die '端口预检失败，原配置未替换'
+  PLANNED_SHA=$(config_sha256 "$TEMP") || die '无法校验端口配置'
+  if [ "$PLANNED_SHA" != "$UPLOADED_SHA" ]; then
+    PORTS_CHANGED=1
+    UPLOADED_SHA=$PLANNED_SHA
+  fi
   if [ -n "$SUB_MODE" ]; then stage_prepare; fi
+  if [ -n "$EXPECTED_OLD_SHA" ]; then
+    [ "$(config_sha256 "$CFG")" = "$EXPECTED_OLD_SHA" ] || die '配置已变化，请重新打开编辑窗口'
+  fi
   if [ "$REFRESH_MAIN" -eq 2 ]; then
-    OLD_MAIN_URL=$(main_url_field "$CFG")
-    NEW_MAIN_URL=$(main_url_field "$TEMP")
+    OLD_MAIN_URL=$(main_url_field "$CFG") || die "无法解析旧 main 配置"
+    NEW_MAIN_URL=$(main_url_field "$TEMP") || die "无法解析新 main 配置"
     REFRESH_MAIN=0
     [ -n "$NEW_MAIN_URL" ] && { [ "$NEW_MAIN_URL" != "$OLD_MAIN_URL" ] || [ "$MAIN_PENDING_BEFORE" -eq 1 ]; } && REFRESH_MAIN=1
   fi
   MAIN_CACHE_BEFORE=0
   [ -s "$BASE/providers/main.yaml" ] && MAIN_CACHE_BEFORE=1
   HOT_RELOAD=0
-  if [ "$WAS_PENDING" -eq 0 ] && health_quiet &&
+  if [ "$PORTS_CHANGED" = 0 ] && [ "$WAS_PENDING" -eq 0 ] && health_quiet &&
     [ "$(reload_boundary "$CFG")" = "$(reload_boundary "$TEMP")" ] && controller_reachable; then
     RELOAD_URL=$API_URL
     RELOAD_SECRET=$API_SECRET
     HOT_RELOAD=1
   fi
+  NEW_NAME=MiConfig-$(date +%Y%m%d%H%M).yaml
+  printf '%s' "$NEW_NAME" | grep -Eq '^MiConfig-[0-9]{12}\.yaml$' || die '无法生成配置应用时间'
+  NEW_PATH=$BASE/config/$NEW_NAME
+  [ ! -L "$NEW_PATH" ] || die '拒绝符号链接配置目标'
+  [ ! -d "$NEW_PATH" ] || die '配置目标不是普通文件'
+  if [ -n "$EXPECTED_OLD_SHA" ]; then
+    [ "$(config_sha256 "$CFG")" = "$EXPECTED_OLD_SHA" ] || die '提交前配置已变化，已取消'
+  fi
+  prepare_journal || die '无法保存旧配置或订阅缓存，未替换配置'
   if [ "$HOT_RELOAD" -eq 0 ]; then
     if [ -n "$SUB_MODE" ]; then
       "$BIN" -t -d "$BASE" -f "$TEMP" >/dev/null 2>&1 || die '订阅合并配置未通过内核校验'
@@ -570,13 +700,9 @@ config_apply_action() {
     fi
   fi
 
-  cp "$CFG" "$SAFETY" || die '创建临时配置保护副本失败'
-  chmod 600 "$SAFETY" 2>/dev/null || true
-  NEW_NAME=MiConfig-$(date +%Y%m%d%H%M).yaml
-  printf '%s' "$NEW_NAME" | grep -Eq '^MiConfig-[0-9]{12}\.yaml$' || die '无法生成配置应用时间'
-  NEW_PATH=$BASE/config/$NEW_NAME
-  [ ! -L "$NEW_PATH" ] || die '拒绝符号链接配置目标'
-  [ ! -d "$NEW_PATH" ] || die '配置目标不是普通文件'
+  PRE_COMMIT=$(config_sha256 "$CFG") && ORIGINAL=$(config_sha256 "$JOURNAL/config") &&
+    [ "$PRE_COMMIT" = "$ORIGINAL" ] || die '配置校验期间发生变化，已取消'
+  touch "$JOURNAL/touched" || die '无法记录配置提交'
   if [ "$REFRESH_MAIN" -eq 1 ]; then touch "$MAIN_REFRESH_PENDING" || die '无法标记 main 订阅待刷新状态'; fi
   if [ "$HOT_RELOAD" -eq 0 ]; then "$SCRIPTS/stop.sh" || die '停止 Mihomo 失败'; fi
   PUBLISHED=0
@@ -604,12 +730,12 @@ config_apply_action() {
         404|405|501)
           if "$BIN" -t -d "$BASE" -f "$CFG"; then
             HOT_RELOAD=0
-            "$SCRIPTS/stop.sh" && "$SCRIPTS/start.sh" --validated-config && STARTED=1
+            "$SCRIPTS/stop.sh" && "$SCRIPTS/start.sh" --ports-planned && STARTED=1
           fi
           ;;
       esac
     else
-      "$SCRIPTS/start.sh" --validated-config && STARTED=1
+      "$SCRIPTS/start.sh" --ports-planned && STARTED=1
     fi
   fi
   if [ "$STARTED" -eq 1 ]; then wait_healthy --controller && START_OK=1; fi
@@ -622,7 +748,7 @@ config_apply_action() {
     fi
   fi
 
-  if [ "$START_OK" -eq 1 ] && [ -n "$SUB_MODE" ] && ! stage_confirm; then
+  if [ "$START_OK" -eq 1 ] && { [ -n "$SUB_MODE" ] || [ "$REFRESH_MAIN" = 1 ]; } && ! stage_confirm; then
     START_OK=0
     FAIL_REASON='订阅更新组或 main 有效节点校验失败'
   fi
@@ -643,16 +769,21 @@ config_apply_action() {
         say 'WARN: 配置已生效，但开机自启设置失败；请稍后手动开启'
       fi
     fi
+    rm -f "$JOURNAL/active" || die '提交配置状态失败'
+    rm -rf "$JOURNAL"
     if [ -n "$SUB_MODE" ]; then
       STAGE_CACHE=''
       [ -z "$OLD_STAGE_CACHE" ] || rm -f "$BASE/providers/$OLD_STAGE_CACHE"
       rm -f "$MAIN_REFRESH_PENDING"
       say "subscription_mode=$SUB_MODE"
-      say "upload_sha256=$REQUEST_SHA"
       if [ "$SUB_MODE" = STAGE_TWO ]; then cat "$STAGE_DIR/stats"; fi
     fi
     say "OK: 配置已应用"
+    say "upload_sha256=$REQUEST_SHA"
     say "config_sha256=$APPLIED_SHA"
+    say "ports_changed=$PORTS_CHANGED"
+    say 'ports_verified=1'
+    print_ports
     say "config_name=$NEW_NAME"
     APPLIED_ADDRESS=$(controller_address) || APPLIED_ADDRESS=''
     say "controller_address=$APPLIED_ADDRESS"
@@ -679,31 +810,6 @@ config_apply_action() {
     exit 0
   fi
 
-  if [ "$HOT_RELOAD" -eq 0 ]; then "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true; fi
-  if ! cp "$SAFETY" "$RESTORE_TEMP" || ! mv "$RESTORE_TEMP" "$OLD_CFG"; then
-    KEEP_SAFETY=1
-    die "新配置失败，且无法恢复；保护副本保留在 $SAFETY"
-  fi
-  if [ -n "$OLD_INDEX" ] && [ "$(readlink "$CFG" 2>/dev/null || true)" != "$OLD_INDEX" ]; then
-    rm -f "$INDEX_TEMP" || { KEEP_SAFETY=1; die '无法准备恢复配置链接'; }
-    if ! ln -s "$OLD_INDEX" "$INDEX_TEMP" || ! mv -f "$INDEX_TEMP" "$CFG"; then
-      KEEP_SAFETY=1
-      die '恢复配置链接失败'
-    fi
-  fi
-  [ "$NEW_PATH" = "$OLD_CFG" ] || rm -f "$NEW_PATH" 2>/dev/null || true
-  chmod 600 "$CFG" 2>/dev/null || true
-  if [ "$REFRESH_MAIN" -eq 1 ] && [ "$MAIN_PENDING_BEFORE" -eq 0 ]; then
-    rm -f "$MAIN_REFRESH_PENDING" 2>/dev/null || true
-  fi
-  if [ "$WAS_PENDING" -eq 0 ]; then
-    if [ "$HOT_RELOAD" -eq 1 ] && reload_core && wait_healthy --controller; then
-      :
-    else
-      "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true
-      "$SCRIPTS/start.sh" >/dev/null 2>&1 || true
-    fi
-  fi
   die "$FAIL_REASON，已尝试恢复操作前配置"
 }
 
@@ -727,6 +833,7 @@ api_info() {
 }
 
 provider_status_action() {
+  listeners_ready || die '控制器监听归属未确认，未发送请求'
   require_base
   require_configured
   is_running || die 'Mihomo 未运行，无法检查订阅加载状态'
@@ -762,6 +869,97 @@ refresh_main_now() {
   return 0
 }
 
+hotspot_set() {
+  acquire_lock
+  target=$BASE/config/hotspot.conf
+  if [ "$1" = auto ]; then
+    rm -f "$target" || die '无法恢复自动识别'
+  else
+    printf '%s' "$1" | grep -Eq '^[a-zA-Z0-9_.:-]{1,15}$' &&
+      printf '%s' "$2" | grep -Eq '^[0-9.]+/[0-9]{1,2}$' &&
+      hotspot_pairs | awk '{print $1" "$2}' | grep -Fxq -- "$1 $2" || die '请输入本机现有热点接口与对应 IPv4 网段'
+    printf '%s %s\n' "$1" "$2" > "$RUN_DIR/hotspot.$$" && mv -f "$RUN_DIR/hotspot.$$" "$target" || die '保存热点设置失败'
+  fi
+  say '热点设置已保存，下次启动生效。'
+}
+
+frontend_apply() {
+  acquire_lock
+  require_base
+  printf '%s' "$1" | grep -Eq '^/data/local/tmp/micatty-ui\.[A-Za-z0-9]{6}$' || die '无效前端临时文件'
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(file_size "$1")" -le 1048576 ] || die '前端文件无效'
+  dest=$SCRIPTS/.frontend.$$
+  trap 'rm -f "$dest"; release_lock' EXIT
+  cp "$1" "$dest" && chmod 600 "$dest" || die '无法暂存前端'
+  digest=$(config_sha256 "$dest") && [ "$digest" = "$2" ] || die '前端校验失败'
+  rev=$(awk 'NR==1 && $2=="MiCatty-UI" && $4=="2.6-rc2.7" && $5~/^[1-9][0-9]*$/ {print $5;exit}' "$dest")
+  before=$(awk 'NR==1 && $5~/^[0-9]+$/ {print $5;exit}' "$SCRIPTS/frontend.js" 2>/dev/null)
+  [ -n "$rev" ] && [ "$rev" -ge "${before:-0}" ] || die '管理界面版本不兼容'
+  mv -f "$dest" "$SCRIPTS/frontend.js" || die '替换前端失败'
+  say "ui_revision=$rev"
+}
+
+rollback_action() {
+  acquire_lock
+  require_base
+  prev=$BASE/backups/micatty-previous
+  [ ! -L "$prev" ] && [ -f "$prev/verified" ] || die '没有可用的回退点'
+  list='env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh boot-start.sh uninstall.sh ufi-backend.sh stage2 frontend.js'
+  for name in $list .mihomo-previous; do
+    if [ -f "$prev/$name" ]; then
+      [ ! -L "$prev/$name" ] && hash=$(config_sha256 "$prev/$name") &&
+      [ "$hash" = "$(awk 'NR==1{print $1}' "$prev/$name.sha")" ] || die "回退文件校验失败 $name"
+    elif [ "$name" != .mihomo-previous ] && [ ! -f "$prev/.missing-$name" ]; then die "回退点缺少 $name"; fi
+  done
+  for name in env.sh start.sh stop.sh ufi-backend.sh; do
+    [ -s "$prev/$name" ] && sh -n "$prev/$name" || die '旧后端不完整'
+  done
+  scratch=$(mktemp -d "$RUN_DIR/rollback.XXXXXXXX") || die '无法创建临时目录'
+  live=0; is_running && live=1
+  undo=0
+  replace_set() {
+    for name in $list; do
+      if [ -f "$1/$name" ]; then
+        cp "$1/$name" "$SCRIPTS/.restore.$$" && chmod 700 "$SCRIPTS/.restore.$$" &&
+          mv -f "$SCRIPTS/.restore.$$" "$SCRIPTS/$name" || return 1
+      else rm -f "$SCRIPTS/$name" || return 1; fi
+    done
+    if [ -f "$1/.mihomo-previous" ]; then
+      ln "$1/.mihomo-previous" "$scratch/bin" 2>/dev/null || cp "$1/.mihomo-previous" "$scratch/bin" || return 1
+      chmod 700 "$scratch/bin" && mv -f "$scratch/bin" "$BIN" || return 1
+    fi
+    return 0
+  }
+  finish_rollback() {
+    trap '' HUP INT TERM
+    if [ "$undo" = 1 ]; then
+      "$SCRIPTS/stop.sh" >/dev/null 2>&1 || true
+      if ! replace_set "$scratch"; then say "恢复失败，已保留 $scratch" >&2; release_lock; return; fi
+      if [ "$live" = 1 ]; then "$SCRIPTS/start.sh" || say 'WARN: 请手动重启服务' >&2; fi
+    fi
+    rm -rf "$scratch"; release_lock
+  }
+  trap finish_rollback EXIT
+  for name in $list; do
+    if [ -f "$SCRIPTS/$name" ]; then cp "$SCRIPTS/$name" "$scratch/$name" || die '无法保存当前版本'; fi
+  done
+  check=$BIN
+  if [ -f "$prev/.mihomo-previous" ]; then
+    ln "$BIN" "$scratch/.mihomo-previous" || cp "$BIN" "$scratch/.mihomo-previous" || die '无法备份当前内核'
+    check=$prev/.mihomo-previous
+  fi
+  if [ ! -f "$PENDING_MARKER" ]; then "$check" -t -d "$BASE" -f "$CFG" >/dev/null 2>&1 || die '旧内核与当前配置不兼容'; fi
+  "$SCRIPTS/stop.sh" || die '无法停止当前服务'
+  undo=1
+  replace_set "$prev" || die '替换程序失败'
+  if [ "$live" = 1 ]; then
+    "$SCRIPTS/start.sh" && sh "$SCRIPTS/ufi-backend.sh" health | grep -qx OK || die '旧版本健康检查失败，正在撤销回退'
+  fi
+  undo=0
+  rm -rf "$prev"
+  say '已回退到上一版本'
+}
+
 uninstall_action() {
   [ "${1:-}" = 'PURGE' ] || die '卸载确认参数无效'
   acquire_lock
@@ -782,6 +980,8 @@ shift || true
 
 case "$ACTION" in
   status) status_action ;;
+  ready) health_quiet ;;
+  recover) acquire_lock ;;
   health) health_action ;;
   controller-info) controller_info ;;
   stop) stop_action ;;
@@ -789,6 +989,9 @@ case "$ACTION" in
   boot-enable) boot_enable_action ;;
   boot-disable) boot_disable_action ;;
   config-read) config_read_action ;;
+  rollback) rollback_action ;;
+  hotspot-set) hotspot_set "${1:-}" "${2:-}" ;;
+  frontend-apply) frontend_apply "${1:-}" "${2:-}" ;;
   config-apply) config_apply_action "${1:-}" "${2:-}" "${3:-}" "${4:-}" ;;
   boot-log) boot_log_action ;;
   mihomo-log) mihomo_log_action ;;

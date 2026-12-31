@@ -47,7 +47,7 @@ fi
   # prefixes. IPv6 timeout is non-fatal so IPv4 still starts when the carrier
   # temporarily provides no IPv6 service.
   COUNT=0
-  until ip link show "$LAN_IF" >/dev/null 2>&1; do
+  until resolve_hotspot && ip link show "$LAN_IF" >/dev/null 2>&1; do
     sleep 2
     COUNT=$((COUNT + 1))
     if [ "$COUNT" -ge 60 ]; then
@@ -84,17 +84,19 @@ fi
   # Give the mobile network and Android networking services time to settle.
   sleep 20
 
+  if [ -f "$BASE/run/config-transaction/active" ]; then sh "$D/ufi-backend.sh" recover || exit 1; fi
   PID=$(read_first_line "$PIDFILE") || PID=''
   if is_mihomo_pid "$PID"; then
-    echo "Mihomo already running, PID=$PID"
-    exit 0
+    if sh "$D/ufi-backend.sh" ready; then echo "Mihomo already running, PID=$PID"; exit 0; fi
+    echo "Existing core lacks verified listeners, rechecking ports"
+    exec sh "$D/ufi-backend.sh" restart
   fi
 
   [ -x "$BIN" ] || { echo "Error: Mihomo binary not executable"; exit 1; }
   [ -f "$CFG" ] || { echo "Error: config.yaml not found"; exit 1; }
 
   echo "Starting Mihomo..."
-  "$D/start.sh"
+  sh "$D/ufi-backend.sh" restart
   RESULT=$?
   echo "start.sh result: $RESULT"
 

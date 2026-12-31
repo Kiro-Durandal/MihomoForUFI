@@ -41,10 +41,13 @@ try {
   put('device/config/config.yaml', config);
   put('ipv6-targets', 'TPROXY\n');
   put('device/scripts/env.sh', source('scripts/env.sh').replace(/^BASE=.*$/m, 'BASE=./device'));
+  put('device/scripts/env.sh', read('device/scripts/env.sh') + '\nis_mihomo_pid(){ [ "$1" = 42 ]; }\n');
+  put('device/run/mihomo.pid','42\n');
+  stub('device/scripts/stage2', 'case "$2" in show) echo 17890 17891 17892 9099 4 ;; verify) [ "$4" = 42 ] && [ ! -e foreign ]; esac');
   put('device/scripts/firewall-start.sh', source('scripts/firewall-start.sh')
     .replace('/proc/net/ip6_tables_targets', './ipv6-targets'));
   stub('device/scripts/firewall-stop.sh', 'printf "cleanup\\n" >> cleanup.log');
-  stub('mock/ip', 'case "$*" in\n  "-6 route show dev br0 scope link") printf "2001:db8:1::/64 dev br0\\n" ;;\nesac');
+  stub('mock/ip', 'case "$*" in\n  "-o -4 addr show") printf "3: br0    inet 192.168.0.1/24 brd 192.168.0.255\\n" ;;\n  "-6 route show dev br0 scope link") printf "2001:db8:1::/64 dev br0\\n" ;;\nesac');
   const tables = String.raw`case "$*" in
   "-w 15 -t mangle -S") exit 0 ;;
   "-t "*"-S") cat "./$0.$2.rules"; exit $? ;;
@@ -67,7 +70,18 @@ cat >> "$0.$name.batch"
     stub('mock/' + command + '-restore', restore);
   }
 
+  const lanCmd = ". ./device/scripts/env.sh; echo $LAN_IF $LAN_NET4";
+  assert.equal(ok(lanCmd).stdout.trim(),'br0 192.168.0.0/24');
+  const mockIp = read('mock/ip');
+  stub('mock/ip','echo "3: ap0 inet 172.21.43.1/23 scope global ap0"');
+  assert.equal(ok(lanCmd).stdout.trim(),'ap0 172.21.42.0/23');
+  put('device/config/hotspot.conf','br0 192.168.0.0/24\n');
+  assert.equal(ok(lanCmd).stdout.trim(),'');
+  remove('device/config/hotspot.conf');put('mock/ip',mockIp);
   const start = 'sh ./device/scripts/firewall-start.sh';
+  put('foreign','1');
+  assert.equal(run(start).status,1,'do not install rules for an unverified listener');
+  remove('foreign');
   ok(start);
   const tableNames = [['iptables', 'nat'], ['iptables', 'mangle'], ['ip6tables', 'mangle']];
   const batch = tableNames.map(([exe, table]) => read('mock/' + exe + '-restore.' + table + '.batch'));
@@ -76,6 +90,8 @@ cat >> "$0.$name.batch"
     assert.ok(batch[index].endsWith('COMMIT\n'));
     assert.doesNotMatch(batch[index], /-F |:PREROUTING|FLOWOFFLOAD/);
   }
+  assert.ok(batch[0].includes('--to-ports 17892'));
+  assert.ok(batch[1].includes('--on-port 17891') && batch[2].includes('--on-port 17891'));
   assert.match(batch[0], /-p tcp --dport 53 -j F50_MIHOMO_DNS/);
   assert.match(batch[0], /-p udp --dport 53 -j F50_MIHOMO_DNS/);
   assert.ok(batch[2].indexOf('fdfe:dcba:9876::1/64 -p udp -j TPROXY') < batch[2].indexOf('fc00::/7 -j RETURN'));
@@ -134,13 +150,11 @@ cat >> "$0.$name.batch"
   put('mock/ip6tables.mangle.rules', '-A PREROUTING -i br0 -j F50_MIHOMO6\n' + chain6); ok(check6);
   put('mock/ip6tables.mangle.rules', chain6); assert.equal(run(check6).status, 1);
 
-  stub('mock/ss', '[ "$*" = "-lntu" ] || exit 1\ncat listeners.txt');
-  const sockets = 'tcp LISTEN 0 4096 [::]:7894 [::]:*\nudp UNCONN 0 0 *:7894 *:*\n'
-    + 'tcp LISTEN 0 4096 *:1053 *:*\nudp UNCONN 0 0 *:1053 *:*\ntcp LISTEN 0 128 [::1]:9099 [::]:*\n';
-  const listeners = '. ./device/scripts/env.sh && listeners_ready 9099';
-  put('listeners.txt', sockets); ok(listeners);
-  put('listeners.txt', sockets.replace('*:7894 *:*', '*:7888 *:7894'));
-  assert.equal(run(listeners).status, 1, 'a matching peer port must not count as a local listener');
+  const listeners = '. ./device/scripts/env.sh && listeners_ready';
+  ok(listeners);
+  put('device/run/mihomo.pid','43\n');
+  assert.equal(run(listeners).status,1,'wrong process rejected before firewall');
+  put('device/run/mihomo.pid','42\n');
 
   stub('mock/dumpsys', 'cat dump.txt');
   stub('mock/settings', '[ "$*" = "get global tether_offload_disabled" ] || exit 1\nprintf "0\\n"');
@@ -196,7 +210,8 @@ cat >> "$0.$name.batch"
   const oldCore = '#!/bin/sh\nprintf "old core\\n"\n';
   const newCore = '#!/bin/sh\nif [ "$1" = -t ] && [ -f bad-config ]; then exit 42; fi\nprintf "new core\\n"\n';
   put(payload + 'runtime/mihomo.gz', newCore);
-  stub(payload + 'stage2.gz', '[ "$1" = version ] && echo stage2-v1');
+  put(payload+'frontend.js', '// MiCatty-UI test 2.6-rc2.7 1 mock');
+  stub(payload + 'stage2.gz', 'case "$1" in version) echo stage2-v2 ;; ports) [ "$2" = plan ] ;; esac');
   stub(payload + 'ufi-backend.sh', 'if [ -f bad-start ]; then exit 23; fi; printf "%s\\n" "$*" > restart.args');
   const upgradeConfig = 'ipv6: true\ndns:\n  ipv6: true\n  fake-ip-range6: fdfe:dcba:9876::1/64\n'
     + 'proxy-providers:\n  main:\n    url: __SUBSCRIPTION_URL__\n';

@@ -9,13 +9,13 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidatePattern('^v[A-Za-z0-9._-]+$')]
-    [string]$Tag = 'v2.6-rc2.5.1',
+    [string]$Tag = 'v2.6-rc2.7',
     [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$rootName = 'Mihomo-UFI-Device-Manager-Beta2.6-RC2.5.1'
+$rootName = 'Mihomo-UFI-Device-Manager-Beta2.6-RC2.7'
 $assetName = "$rootName-arm64.tar"
 $upgradeAssetName = "$rootName-upgrade.tar"
 $dist = [IO.Path]::GetFullPath((Join-Path $sourceRoot 'dist'))
@@ -25,8 +25,8 @@ $payload = Join-Path $work $rootName
 $gitMetadataPrefix = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.git')) + [IO.Path]::DirectorySeparatorChar
 $testFixturePrefix = Join-Path $sourceRoot '.test-config-transaction-'
 
-if ($Tag -ne 'v2.6-rc2.5.1') {
-    throw 'This RC2.5.1 source only accepts the immutable tag v2.6-rc2.5.1.'
+if ($Tag -ne 'v2.6-rc2.7') {
+    throw 'This RC2.7 source only accepts the immutable tag v2.6-rc2.7.'
 }
 if ($Owner -cne 'Kiro-Durandal' -or $Repository -cne 'MihomoForUFI') {
     throw 'This release source is pinned to Kiro-Durandal/MihomoForUFI.'
@@ -147,7 +147,7 @@ if ($templateText -match '(?mi)^\s+(?:server|server-port|uuid|password|private-k
     throw 'config.template.yaml contains a node address or credential field.'
 }
 
-$jsPath = Join-Path $sourceRoot 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'
+$jsPath = Join-Path $sourceRoot 'frontend/manager.js'
 $jsText = Get-Content -LiteralPath $jsPath -Raw
 $embeddedPattern = '(?m)^  const EMBEDDED_RELEASE = [^\r\n]+;$'
 if ([regex]::Matches($jsText, $embeddedPattern).Count -ne 1) { throw 'Missing or ambiguous JS release marker' }
@@ -195,7 +195,7 @@ try {
     $env:GOOS='android'
     $env:GOARCH='arm64'
     $env:CGO_ENABLED='0'
-    & go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o $helperPath .
+    & go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o $helperPath .
     if ($LASTEXITCODE -ne 0) { throw 'Stage2 build failed' }
 } finally {
     $env:GOOS,$env:GOARCH,$env:CGO_ENABLED = $previous
@@ -205,11 +205,14 @@ $helperBytes=[IO.File]::ReadAllBytes($helperPath)
 if ([BitConverter]::ToUInt16($helperBytes,18) -ne 183 -or [BitConverter]::ToUInt16($helperBytes,16) -ne 3) {
     throw 'Expected a PIE Android ARM64 executable'
 }
-$stream=[IO.File]::Create($helperArchive)
-$encoder=[IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionLevel]::SmallestSize)
-try { $encoder.Write($helperBytes,0,$helperBytes.Length) } finally { $encoder.Dispose(); $stream.Dispose() }
+$packer = Join-Path $PSScriptRoot 'pack.go'
+& go run $packer gzip $helperPath $helperArchive
+if ($LASTEXITCODE) { throw 'Helper compression failed' }
 Copy-Item -LiteralPath $helperArchive -Destination $payload
+& (Join-Path $PSScriptRoot 'sign-build.ps1') -Phase prepare
+Copy-Item -LiteralPath (Join-Path $work 'frontend.js') -Destination $payload
 $payloadItems = @(
+    'frontend/vendor/LICENSE',
     'bootstrap/licenses',
     'STAGE2.md',
     'AUDIT.md',
@@ -238,25 +241,9 @@ foreach ($item in $payloadItems) {
 $payloadGzipPath = Join-Path $payload 'runtime\mihomo.gz'
 Copy-Item -LiteralPath $runtimePath -Destination $payloadGzipPath
 
-$hashLines = Get-ChildItem -LiteralPath $payload -Recurse -File |
-    Where-Object Name -ne 'SHA256SUMS.txt' |
-    Sort-Object FullName |
-    ForEach-Object {
-        $relative = [IO.Path]::GetRelativePath($payload, $_.FullName).Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $relative"
-    }
-[IO.File]::WriteAllText((Join-Path $payload 'SHA256SUMS.txt'), ([string]::Join("`n", $hashLines) + "`n"), [Text.UTF8Encoding]::new($false))
-
 $asset = Join-Path $dist $assetName
-Push-Location $work
-try {
-    & tar -cf $asset $rootName
-    if ($LASTEXITCODE -ne 0) { throw 'tar failed.' }
-} finally {
-    Pop-Location
-}
-
+& go run $packer tar $payload $asset
+if ($LASTEXITCODE) { throw 'Unable to create full archive' }
 $assetInfo = Get-Item -LiteralPath $asset
 $assetHash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
 $assetUrl = "https://github.com/$Owner/$Repository/releases/download/$Tag/$assetName"
@@ -265,33 +252,34 @@ $upgradeParent = Join-Path $work 'upgrade'
 $upgradePayload = Join-Path $upgradeParent $rootName
 New-Item -ItemType Directory -Path $upgradePayload -Force | Out-Null
 Copy-Item -LiteralPath $helperArchive -Destination $upgradePayload
-# The already imported UI performs the upgrade and is shipped separately.
+# Both archives carry the same signed management interface.
 foreach ($item in ($payloadItems | Where-Object { -not $_.StartsWith('runtime/') -and -not $_.EndsWith('.js') })) {
     $target = Join-Path $upgradePayload $item
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $sourceRoot $item) -Destination $target -Recurse
 }
-$upgradeHashLines = Get-ChildItem -LiteralPath $upgradePayload -Recurse -File |
-    Sort-Object FullName | ForEach-Object {
-        $relative = [IO.Path]::GetRelativePath($upgradePayload, $_.FullName).Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $relative"
-    }
-[IO.File]::WriteAllText((Join-Path $upgradePayload 'SHA256SUMS.txt'),
-    ([string]::Join("`n", $upgradeHashLines) + "`n"), [Text.UTF8Encoding]::new($false))
+Copy-Item -LiteralPath (Join-Path $work 'frontend.js') -Destination $upgradePayload
 $upgradeAsset = Join-Path $dist $upgradeAssetName
-Push-Location $upgradeParent
-try {
-    & tar -cf $upgradeAsset $rootName
-    if ($LASTEXITCODE -ne 0) { throw 'upgrade tar failed.' }
-} finally { Pop-Location }
+& go run $packer tar $upgradePayload $upgradeAsset
+if ($LASTEXITCODE) { throw 'Unable to create upgrade archive' }
 $upgradeHash = (Get-FileHash -LiteralPath $upgradeAsset -Algorithm SHA256).Hash.ToLowerInvariant()
 $runtimeSourceAssetPath = Join-Path $dist $runtimeSourceAssetName
 Copy-Item -LiteralPath $runtimeSourceArchivePath -Destination $runtimeSourceAssetPath
 $runtimeSourceUrl = "https://github.com/$Owner/$Repository/releases/download/$Tag/$runtimeSourceAssetName"
+$manager = Get-Item -LiteralPath (Join-Path $dist 'frontend.js')
 $manifest = [ordered]@{
+    loader = 1
+    channel = 'beta'
+    backend = '2.6-rc2.7'
+    core = $runtimeVersion
+    frontend = [ordered]@{
+        revision = [int](Get-Content (Join-Path $sourceRoot 'frontend/revision.txt') -Raw)
+        name = 'frontend.js'
+        sha256 = (Get-FileHash $manager.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        bytes = $manager.Length
+    }
     schema = 1
-    version = '2.6-RC2.5.1'
+    version = '2.6-RC2.7'
     published = [bool]$Release
     local_build = -not $Release
     package = [ordered]@{
@@ -324,18 +312,9 @@ $manifestJson = ($manifest | ConvertTo-Json -Depth 5).Replace("`r`n", "`n") + "`
 [IO.File]::WriteAllText($manifestPath, $manifestJson, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $sourceRoot 'release-manifest.json'), $manifestJson, [Text.UTF8Encoding]::new($false))
 
-$jsAssetPath = Join-Path $dist (Split-Path -Leaf $jsPath)
-# Both archives exclude the JS so embedded hashes have no circular dependency.
-$embedded = [ordered]@{
-    schema = $manifest.schema
-    version = $manifest.version
-    core = $runtimeVersion
-    package = $manifest.package
-    upgrade_package = $manifest.upgrade_package
-} | ConvertTo-Json -Depth 4 -Compress
-$jsText = [regex]::Replace($jsText, $embeddedPattern, "  const EMBEDDED_RELEASE = $embedded;")
-[IO.File]::WriteAllText($jsPath, $jsText, [Text.UTF8Encoding]::new($false))
-[IO.File]::WriteAllText($jsAssetPath, $jsText, [Text.UTF8Encoding]::new($false))
+$jsAssetPath = Join-Path $dist 'MiCatty.js'
+& (Join-Path $PSScriptRoot 'sign-build.ps1') -Phase finish
+if ($Release) { Copy-Item -LiteralPath $jsAssetPath -Destination (Join-Path $sourceRoot 'MiCatty.js') -Force }
 $releaseChecksumPath = Join-Path $dist 'SHA256SUMS.release.txt'
 $releaseHashLines = Get-ChildItem -LiteralPath $dist -File |
     Where-Object Name -ne 'SHA256SUMS.release.txt' |

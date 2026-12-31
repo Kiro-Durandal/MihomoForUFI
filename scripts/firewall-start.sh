@@ -169,10 +169,13 @@ read_direct_ipv4() {
 # Preflight exits without tearing down existing rules. Restore consumes text
 # rather than argv, so allow only single-token interface and CIDR settings.
 mkdir -p "$BASE/run" || { printf 'ERROR: 无法创建运行目录\n' >&2; exit 1; }
+[ -n "$LAN_IF" ] || { echo 'ERROR: 未识别唯一热点接口，请在版本管理中指定接口和网段' >&2; exit 1; }
 case "$LAN_IF" in ''|*[!A-Za-z0-9_.:-]*) printf 'ERROR: 无效的热点接口名\n' >&2; exit 1 ;; esac
 case "$LAN_NET4" in
   ''|*[!0-9./]*) printf 'ERROR: 无效的 IPv4 热点网段\n' >&2; exit 1 ;;
 esac
+load_ports || { echo 'ERROR: 端口配置无效，未启用转发' >&2; exit 1; }
+listeners_ready || { echo 'ERROR: 监听进程归属不符，未启用转发' >&2; exit 1; }
 for PORT in "$TPROXY_PORT" "$DNS_PORT"; do
   case "$PORT" in ''|*[!0-9]*) printf 'ERROR: 无效的防火墙端口\n' >&2; exit 1 ;; esac
 done
@@ -218,7 +221,8 @@ fi
 
 # Start from a known state. The stop script removes both current and legacy
 # IPv4 rules as well as any partially installed IPv6 rules.
-"$D/firewall-stop.sh" >/dev/null 2>&1 || true
+"$D/firewall-stop.sh" || { echo 'ERROR: 原防火墙规则未清理' >&2; exit 1; }
+printf '%s %s\n' "$LAN_IF" "$LAN_NET4" > "$BASE/run/hotspot.applied" || exit 1
 
 touch "$TABLE_MARKER4" || fail "无法记录 IPv4 路由表所有权"
 ip route add local 0.0.0.0/0 dev lo table "$ROUTE_TABLE" || fail "无法创建 IPv4 本地路由"

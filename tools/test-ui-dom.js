@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.MI_TEST_PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(__dirname, '..');
-const plugin = fs.readFileSync(path.join(root, 'mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), 'utf8');
+const plugin = fs.readFileSync(path.join(root, 'dist/MiCatty.js'), 'utf8');
 const ufi = fs.readFileSync(process.env.MI_TEST_UFI_UTILS, 'utf8');
 const section = (start, end) => {
   const a = ufi.indexOf(start), b = ufi.indexOf(end, a);
@@ -49,7 +49,7 @@ const helpers = section('let modalTimer = null', 'const debounce =')
           window.__calls.push(command);
           if (window.__installState !== undefined) {
             if (command.includes(' status 2>/dev/null')) return {success:true,content:window.__installState};
-            if (command.startsWith('mktemp ')) return {success:true,content:'/data/local/tmp/mi-mihomo-rc251-package.fixture'};
+            if (command.startsWith('mktemp ')) return {success:true,content:'/data/local/tmp/mi-mihomo-rc27-package.fixture'};
             if (command.includes('--output ')) {
               const id = command.match(/__MI_FETCH_\\d+_\\d+__/)[0];
               return {success:true,content:id+'=0:200'};
@@ -57,9 +57,13 @@ const helpers = section('let modalTimer = null', 'const debounce =')
             if (command.includes('STAGE=')) return {success:true,content:'__MI_RC2_INSTALL_EXIT__=1'};
           }
           const marker = command.match(/__MI_BACKEND_EXIT_\\d+_\\d+__/);
-          let output = 'installed=1\\nconfigured=1\\nbackend=2.6-rc2.5.1\\ncontroller_port=9099\\ncontroller_address=0.0.0.0:9099\\nrunning=1\\n';
-          if (command.includes("'config-read'")) output = window.__config;
+          let output = 'installed=1\\nconfigured=1\\nbackend=2.6-rc2.7\\ntproxy_listen=0.0.0.0\\ncontroller_port=9099\\ncontroller_address=0.0.0.0:9099\\nrunning=1\\n';
+          if (command.includes("'config-read'")) {
+            const sha = await window.__hashText(window.__config);
+            return {success:true,content:marker[0]+'BEGIN'+window.__config.replaceAll('%','%25').replaceAll('\\r','%0D')+marker[0]+'=0:'+sha};
+          }
           else if (command.includes("'config-apply'")) {
+            if (!command.includes("'" + await window.__hashText(window.__config) + "'")) throw new Error('stale digest');
             window.__config = window.__uploaded;
             const stage = command.includes("'STAGE_TWO'") ? 'STAGE_TWO' : command.includes("'STAGE_CLEAR'") ? 'STAGE_CLEAR' : '';
             if (stage) {
@@ -67,14 +71,24 @@ const helpers = section('let modalTimer = null', 'const debounce =')
               if (stage === 'STAGE_TWO') window.__config += '# MiCatty:stage2 group fixture\\n';
               output += 'subscription_mode=' + stage + '\\nrelay_count=2\\nrelay_attempt=2\\nrule_count=2\\nhealth_confirmed=1\\nupload_sha256=' + await window.__hashText(window.__uploaded) + '\\n';
             }
-            output += 'config_sha256=' + await window.__hashText(window.__config) + '\\napply_mode=reload\\n';
+            if (!stage && command.includes("'REFRESH_MAIN'") && window.__uploaded.includes('port: 7892')) {
+              window.__config = window.__uploaded.replace('port: 7892','port: 17890');
+              output += 'ports_verified=1\\nports_changed=1\\nhealth_confirmed=1\\nmixed_port=17890\\ntproxy_port=7894\\ndns_port=1053\\nupload_sha256=' + await window.__hashText(window.__uploaded) + '\\n';
+            }
+            output += 'effective_nodes=1\\nconfig_sha256=' + await window.__hashText(window.__config) + '\\napply_mode=reload\\n';
           } else if (command.includes("'provider-status'")) output = '{"proxies":[{"name":"public-test-node"}]}';
           return {success:true,content:output+(marker ? '\\n'+marker[0]+'=0\\n' : '')};
         };
         ${helpers}
       ` });
       await page.evaluate((code) => eval(code), plugin);
+      await page.evaluate(()=>{window.__installState='';});
       await page.locator('#mi_mihomo_manager_btn_v26').click();
+      await page.waitForFunction(()=>window.__toasts.some(t=>t[0].includes('状态读取失败')));
+      assert.equal(await page.locator('.mi-install-github').count(),0);
+      await page.evaluate(()=>{delete window.__installState;});
+      await page.locator('#mi_mihomo_manager_btn_v26').click();
+      await page.locator('#mi_status_card').filter({hasText:'沿用 TProxy 监听地址 0.0.0.0'}).waitFor({timeout:5000});
       await page.locator('#mi_config_edit').click();
       const editor = page.locator('#mi_config_editor');
       await editor.waitFor({ state: 'visible' });
@@ -117,17 +131,36 @@ const helpers = section('let modalTimer = null', 'const debounce =')
           assert.equal(await page.locator('#'+entry).count(), 1);
         }
       }
-      for (const mode of ['STAGE_TWO', 'STAGE_CLEAR', 'REFRESH_MAIN']) {
+      await page.locator('#mi_versions').click();
+      const versions=page.locator('#mi_mihomo_installer_v26_rc27');
+      await versions.waitFor({state:'visible',timeout:4500});
+      assert.ok(await versions.locator('.mi-install-ui').isVisible());
+      await versions.locator('button[id$="_close"]').click();
+      await versions.waitFor({state:'hidden'});
+      await page.locator('#mi_subscription').waitFor({state:'visible',timeout:5000});
+      await page.evaluate(config=>{window.__config=config;},fs.readFileSync(path.join(root,'config/config.template.yaml'),'utf8').replace(/\r?\n/g,'\r\n'));
+      let firstSub=true;
+      for (const mode of ['REFRESH_MAIN','STAGE_TWO', 'STAGE_CLEAR', 'REFRESH_MAIN']) {
         await page.locator('#mi_subscription').click();
         const dialog = page.locator('#mi_subscription_dialog');
         const box = dialog.locator('.mi-stage-two');
         await box.waitFor({ state: 'visible' });
         assert.equal(await box.isChecked(), mode === 'STAGE_CLEAR');
         await box.setChecked(mode === 'STAGE_TWO');
-        await dialog.locator('.mi-subscription-input').fill('https://sub.example.invalid/new');
+        await dialog.locator('.mi-subscription-control').fill('9191');
+        const field=dialog.locator('.mi-subscription-input');
+        assert.equal(await field.inputValue(),firstSub?'':'https://sub.example.invalid/new');
+        assert.equal(await field.getAttribute('type'),'url');
+        await field.focus();await field.blur();
+        assert.equal(await field.getAttribute('type'),'password');
+        await field.focus();assert.equal(await field.getAttribute('type'),'url');
+        if(firstSub) await field.fill('https://sub.example.invalid/new');
+        firstSub=false;
         await dialog.locator('.mi-subscription-apply').click();
-        await dialog.locator('.mi-subscription-result').filter({hasText:'已加载 1 个节点'}).waitFor({timeout:5000});
+        await dialog.locator('.mi-subscription-result').filter({hasText:'已加载 1 个有效节点'}).waitFor({timeout:5000});
         const last = await page.evaluate(() => window.__calls.filter(s => s.includes("'config-apply'")).at(-1));
+        assert.ok((await page.evaluate(()=>window.__uploaded)).includes('0.0.0.0:9191'));
+        assert.ok((await page.evaluate(()=>window.__config)).includes('port: 17890'));
         assert.ok(last.includes("'" + mode + "'"));
         assert.ok(!last.includes('sub.example.invalid'));
         await dialog.locator('.mi-subscription-cancel').click();
@@ -141,10 +174,10 @@ const helpers = section('let modalTimer = null', 'const debounce =')
       for (const [version, expectedCore] of [['',false],['v1.19.31',true],['v1.19.34',false]]) {
         await page.evaluate(v => {
           window.__calls = [];
-          window.__installState = v ? 'installed=1\nbackend=2.6-rc2.5\nrunning=1\nversion=Mihomo Meta '+v+' android arm64\n' : '';
+          window.__installState = v ? 'installed=1\nbackend=2.6-rc2.5\nrunning=1\nmixed_port=17890\nports_verified=1\nversion=Mihomo Meta '+v+' android arm64\n' : 'installed=0\n';
         }, version);
         await page.locator('#mi_mihomo_manager_btn_v26').click();
-        const popup = page.locator('#mi_mihomo_installer_v26_rc251');
+        const popup = page.locator('#mi_mihomo_installer_v26_rc27');
         await popup.waitFor({state:'visible',timeout:4000});
         const choice = popup.locator('.mi-install-update-core');
         if (version) {

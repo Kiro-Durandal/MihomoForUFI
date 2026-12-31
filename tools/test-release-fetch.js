@@ -4,17 +4,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
-const source = read('mihomo-ufi-device-manager-beta2.6-rc2.5.1.js');
+const source = read('frontend/manager.js');
 const manifest = JSON.parse(read('release-manifest.json'));
 const {spawnSync} = require('node:child_process');
 const crypto = require('node:crypto');
 const os = require('node:os');
-const embedded = JSON.parse(source.match(/const EMBEDDED_RELEASE = (.*);/)[1]);
+const bundle=read('dist/MiCatty.js');
+const embedded=JSON.parse(bundle.match(/, pin = (\{.*\});/)[1]);
 assert.equal(embedded.version, manifest.version);
 assert.equal(embedded.core, manifest.third_party_source.version);
 for (const k of ['package', 'upgrade_package']) assert.deepEqual(embedded[k], manifest[k]);
-assert.ok(embedded.upgrade_package.bytes < embedded.package.bytes / 10);
-assert.equal(read('dist/mihomo-ufi-device-manager-beta2.6-rc2.5.1.js'), source);
+// Both packages now carry the same signed frontend. Check the actual core savings.
+assert.ok(embedded.package.bytes - embedded.upgrade_package.bytes > 20*1024*1024);
+assert.ok(embedded.upgrade_package.bytes < 3*1024*1024);
+assert.ok(bundle.includes(source.trim()));
+assert.ok(read('dist/frontend.js').includes(source.trim()));
 for (const pkg of [embedded.package,embedded.upgrade_package]) {
   const data = fs.readFileSync(path.join(root,'dist',pkg.name));
   assert.equal(data.length,pkg.bytes);
@@ -27,7 +31,7 @@ function receiptTest(script, pkg) {
   if (!sh) return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'micatty-transfer-'));
   const mock = script.replace('/data/data/com.minikano.f50_sms/files/curl','./curl')
-    .replace('/data/local/tmp/mi-mihomo-rc251-package.Xyz123','./output');
+    .replace('/data/local/tmp/mi-mihomo-rc27-package.Xyz123','./output');
   assert.ok(mock.includes('P=\'./output\'') && !mock.includes('/data/'));
   const write = (name,data) => fs.writeFileSync(path.join(dir,name),data,{mode:0o700});
   try {
@@ -48,7 +52,8 @@ function receiptTest(script, pkg) {
     fs.rmdirSync(dir);
   }
 }
-assert.doesNotMatch(source, /raw\.githubusercontent\.com|fetchReleaseManifest|readManifestFile|release-manifest\.json/);
+assert.doesNotMatch(source, /raw\.githubusercontent\.com|fetchReleaseManifest|readManifestFile/);
+assert.match(source,/HOST\.checkManifest\(raw,sig\)/);
 const part = (start, end) => {
   const a = source.indexOf(start), b = source.indexOf(end, a);
   assert.ok(a >= 0 && b > a, start);
@@ -63,7 +68,7 @@ const downloads = () => commands.filter(c => c.includes('--output '));
 const shell = async (script, timeout) => {
   assert.ok(script.length <= 2048 && timeout <= 300000);
   commands.push(script);
-  if (script.startsWith('mktemp ')) return {success:true, content:'/data/local/tmp/mi-mihomo-rc251-package.Xyz123\n'};
+  if (script.startsWith('mktemp ')) return {success:true, content:'/data/local/tmp/mi-mihomo-rc27-package.Xyz123\n'};
   if (script.startsWith('stat -c')) return {success:true, content:String(Math.floor(manifest.package.bytes / 2))};
   if (script.includes('--output ')) {
     if (slow) await new Promise(r => setTimeout(r, 15));
@@ -76,7 +81,7 @@ const shell = async (script, timeout) => {
   throw new Error('unexpected shell operation');
 };
 const helpers = new Function('runShellWithRoot','uploadFileToUfi','setTimeout','clearTimeout',
-  part('  const PLUGIN_VERSION =', '  const MODAL_NAME =') +
+  'const HOST={};'+part('  const PLUGIN_VERSION =', '  const MODAL_NAME =') +
   part('  const shellQuote =','  const downloadText =') +
   'let backendCallSequence=0;' +
   part('  const validateReleaseManifest =','  const ACTIONS =') +
@@ -91,7 +96,7 @@ assert.equal(selectInstallPackage(full,false).package.name,manifest.package.name
 for (const [current,expected] of [['Mihomo Meta v1.19.34 android arm64',false],['v1.9.99',true],['v1.19.33',true],['v1.19.100',false],['v2.0.0',false],['unknown',false]]) {
   assert.equal(recommendCore(current,embedded.core),expected,current);
 }
-for (const url of ['https://mirror.invalid/package.tar',embedded.package.url.replace('v2.6-rc2.5.1','main'),embedded.package.url+'?id=1',embedded.package.url.replace('github.com','github.com:1234')]) {
+for (const url of ['https://mirror.invalid/package.tar',embedded.package.url.replace('v2.6-rc2.7','main'),embedded.package.url+'?id=1',embedded.package.url.replace('github.com','github.com:1234')]) {
   assert.throws(()=>validateReleaseManifest({...embedded,package:{...embedded.package,url}}));
 }
 const run = (pkg=full, proxy=false, file=null, replace=false) => runReleaseInstaller(pkg,file,(m,p)=>progress.push(p),replace,proxy);
@@ -105,23 +110,27 @@ const run = (pkg=full, proxy=false, file=null, replace=false) => runReleaseInsta
   assert.equal(timers.size,0);
   assert.ok(commands.find(c=>c.includes('STAGE=')).includes(full.package.sha256));
   reset('102:200','0:200');
-  await run(light,true);
-  assert.match(downloads()[0],/--proxy 'http:\/\/127.0.0.1:7892'/);
+  await run(light,17890);
+  assert.match(downloads()[0],/--proxy 'http:\/\/127.0.0.1:17890'/);
   assert.match(downloads()[1],/--noproxy '\*'/);
   assert.ok(downloads().every(c=>c.includes(light.package.url) && c.includes(light.package.sha256)));
   assert.equal(commands.filter(c=>c.includes('STAGE=')).length,1);
   receiptTest(downloads()[1],light.package);
   assert.doesNotMatch(commands.find(c=>c.includes('STAGE=')),/--update-core/);
   reset('28:000','0:200');await run(full,false,null,true);
-  assert.match(downloads()[1],/--proxy /);
+  assert.ok(downloads().every(c=>!c.includes("--proxy ")), "never use an unverified port");
   assert.match(commands.find(c=>c.includes('STAGE=')),/--update-core/);
-  reset('28:000','101:200','28:000','102:200');
+  reset('28:000','102:200');
   await assert.rejects(run(),/SHA-256 不一致/);
-  assert.equal(downloads().length,4);
+  assert.equal(downloads().length,2);
   assert.ok(!commands.some(c=>c.includes('STAGE=')));
   assert.ok(commands.at(-1).startsWith('rm -f '));
   reset('22:404','22:404');await assert.rejects(run(),/是否已发布/);
   assert.equal(downloads().length,2);
+  reset('28:000','0:200');
+  await assert.rejects(runReleaseInstaller(full,null,()=>{},false,0,()=>commands.some(s=>s.includes('--output '))),/取消/);
+  assert.equal(downloads().length,1);
+  assert.ok(!commands.some(s=>s.includes('STAGE=')));
   reset('lost');await assert.rejects(run(),/回执/);
   reset('0:200');installOK=false;await assert.rejects(run(),/安装未完成/);
   assert.equal(downloads().length,1,'never retry a failed installation');

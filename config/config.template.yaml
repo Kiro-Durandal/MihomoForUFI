@@ -1,4 +1,4 @@
-# Mihomo Beta 2.6-RC2.5.1 公共安装模板
+# Mihomo Beta 2.6-RC2.7 公共安装模板
 # 后端可先安装，随后由设备管理窗口替换主订阅占位符并启用 Mihomo。
 # 请勿把安装后生成的 config.yaml 上传到公开仓库。
 # external-controller 对局域网开放，初始密钥按发布要求设为 123456；安装后建议尽快改成长随机值。
@@ -14,7 +14,7 @@ tcp-concurrent: true
 allow-lan: true
 bind-address: '*'
 
-# MetaCubeXD / REST API：监听全部接口，端口固定为 9099。
+# MetaCubeXD / REST API：监听全部接口，端口默认为 9099。
 # 123456 只是首次安装默认值，不应长期保留在不可信局域网。
 external-controller: 0.0.0.0:9099
 external-ui: /data/f50-mihomo/ui
@@ -30,7 +30,7 @@ profile:
   store-selected: true
   store-fake-ip: true
 
-# 监听器：7894 为 IPv4/IPv6 TProxy；7892 仅供设备本机显式代理。
+# 监听器：默认以 7894 提供双栈 TProxy，7892 提供本机代理。发生冲突时以实际端口为准。
 listeners:
   - name: f50-tproxy
     type: tproxy

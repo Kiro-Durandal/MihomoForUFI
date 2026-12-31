@@ -37,3 +37,7 @@ golang.org/x/net/publicsuffix v0.65.0 (BSD), and go.yaml.in/yaml/v3 v3.0.6
 The Public Suffix List data uses MPL 2.0. The corresponding source is available
 at https://github.com/publicsuffix/list/tree/d6c92f1bbb7433e5db7b8405c25d4035fb8ff376
 and the license at https://mozilla.org/MPL/2.0/.
+
+## TweetNaCl.js 1.0.3
+
+The entry plugin uses TweetNaCl.js (nacl-fast.min.js) for Ed25519 verification. Source https://github.com/dchest/tweetnacl-js . See frontend/vendor/LICENSE for the public domain dedication.

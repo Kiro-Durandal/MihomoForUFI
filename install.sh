@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-# Unified installer for Mihomo Beta 2.6-RC2.5.1.
+# Unified installer for Mihomo Beta 2.6-RC2.7.
 # - Fresh install without a subscription: commits the backend and template in
 #   a pending state. Applying a valid configuration starts Mihomo later.
 # - Fresh install with a complete configuration: validates, commits, starts,
@@ -11,7 +11,7 @@
 set -u
 
 D=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd) || exit 1
-VERSION=2.6-RC2.5.1
+VERSION=2.6-RC2.7
 BASE=/data/f50-mihomo
 BIN=$BASE/bin/mihomo
 CFG=$BASE/config/config.yaml
@@ -25,6 +25,7 @@ SUBSCRIPTION_FILE=''
 START_AFTER=1
 ENABLE_BOOT=1
 UPDATE_CORE=0
+RANDOM_SECRET=0
 STAGE=''
 INSTALL_LOCK=/data/local/tmp/f50-mihomo-rc2-install.lock
 PENDING_MARKER=run/setup-pending
@@ -41,6 +42,7 @@ Fresh-install options:
   --subscription-file PATH  Optional file whose first line is the HTTPS subscription URL
   --config PATH             Use a complete config.yaml instead of the template
   --no-start                With a complete config, validate but do not start
+  --random-secret           Generate a unique controller secret for a fresh template
   --no-boot                 Do not add the UFI-Tools boot-start entry
 
 Existing installations automatically use the transactional upgrade path and
@@ -54,6 +56,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --fresh) MODE=fresh ;;
+    --random-secret) RANDOM_SECRET=1 ;;
     --upgrade) MODE=upgrade ;;
     --update-core) UPDATE_CORE=1 ;;
     --subscription-file)
@@ -153,7 +156,7 @@ case "$ABI" in
   *) die "不支持的设备架构：${ABI:-unknown}（RC2 仅支持 arm64）" ;;
 esac
 
-ip link show br0 >/dev/null 2>&1 || die '未找到 热点接口 br0'
+ip -o -4 addr show >/dev/null 2>&1 || die '无法枚举 IPv4 热点地址'
 iptables -t mangle -S >/dev/null 2>&1 || die '设备缺少 IPv4 mangle 表'
 ip6tables -t mangle -S >/dev/null 2>&1 || die '设备缺少 IPv6 mangle 表'
 grep -qx TPROXY /proc/net/ip_tables_targets 2>/dev/null || die '内核缺少 IPv4 TPROXY target'
@@ -214,7 +217,7 @@ printf '%s' "$NEW_CONFIG_NAME" | grep -Eq '^MiConfig-[0-9]{12}\.yaml$' || die '�
 (
   . "$D/scripts/env.sh"
   unpack_mihomo "$D/stage2.gz" "$STAGE/scripts/stage2" || exit 1
-  [ "$("$STAGE/scripts/stage2" version)" = stage2-v1 ] || exit 1
+  [ "$("$STAGE/scripts/stage2" version)" = stage2-v2 ] || exit 1
   unpack_mihomo "$D/runtime/mihomo.gz" "$STAGE/bin/mihomo"
 ) || die '无法解压或设置内核权限'
 "$STAGE/bin/mihomo" -v >/dev/null 2>&1 || die 'Mihomo 内核无法在此设备运行'
@@ -223,6 +226,7 @@ for NAME in env.sh firewall-start.sh firewall-stop.sh start.sh stop.sh status.sh
   cp "$D/scripts/$NAME" "$STAGE/scripts/$NAME" || die "复制 $NAME 失败"
   chmod 700 "$STAGE/scripts/$NAME" || die "设置 $NAME 权限失败"
 done
+cp "$D/frontend.js" "$STAGE/scripts/frontend.js" && chmod 600 "$STAGE/scripts/frontend.js" || die '安装管理界面失败'
 cp "$D/ufi-backend.sh" "$STAGE/scripts/ufi-backend.sh" || die '复制 ufi-backend.sh 失败'
 chmod 700 "$STAGE/scripts/ufi-backend.sh" || die '设置 ufi-backend.sh 权限失败'
 
@@ -236,6 +240,13 @@ else
   cp "$D/config/config.template.yaml" "$STAGE/config/$NEW_CONFIG_NAME" || die '复制待配置模板失败'
   touch "$STAGE/$PENDING_MARKER" || die '创建待配置标记失败'
   CONFIG_READY=0
+fi
+if [ "$RANDOM_SECRET" = 1 ] && [ -z "$CONFIG_SOURCE" ]; then
+  token=$(od -An -N24 -tx1 /dev/urandom | tr -d '[:space:]')
+  printf '%s' "$token" | grep -Eq '^[0-9a-f]{48}$' || die '无法生成控制器密钥'
+  sed -i "s/^secret: .*/secret: '$token'/" "$STAGE/config/$NEW_CONFIG_NAME" &&
+    grep -q "^secret: '$token'" "$STAGE/config/$NEW_CONFIG_NAME" || die '控制器密钥写入失败'
+  unset token
 fi
 chmod 600 "$STAGE/config/$NEW_CONFIG_NAME" 2>/dev/null || true
 ln -s "$NEW_CONFIG_NAME" "$STAGE/config/config.yaml" || die '创建固定配置入口失败'

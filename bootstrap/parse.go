@@ -169,18 +169,53 @@ func extract(f feed, host string) (plan, error) {
 		byName[key] = n
 	}
 	var members []string
-	found := false
+	groups := map[string][]string{}
 	for _, g := range f.Groups {
-		if g.Name != group {
+		if g.Name == "" {
 			continue
 		}
-		if found {
-			return out, errors.New("订阅更新组重名")
+		if _, ok := groups[g.Name]; ok || byName[g.Name] != nil {
+			return out, errors.New("订阅组或节点重名")
 		}
-		found = true
-		members = g.Members
+		groups[g.Name] = g.Members
 	}
-	if !found {
+	pending, done := map[string]bool{}, map[string]bool{}
+	var visit func(string, int) error
+	visit = func(k string, depth int) error {
+		list, ok := groups[k]
+		if !ok {
+			members = append(members, k)
+			return nil
+		}
+		if pending[k] || depth > 4 {
+			return errors.New("订阅更新组循环引用或嵌套过深")
+		}
+		if done[k] {
+			return nil
+		}
+		pending[k] = true
+		for _, next := range list {
+			if err := visit(next, depth+1); err != nil {
+				return err
+			}
+		}
+		delete(pending, k)
+		done[k] = true
+		return nil
+	}
+	if _, ok := groups[group]; ok {
+		if err := visit(group, 1); err != nil {
+			return out, err
+		}
+	}
+	hasStatic := false
+	for _, k := range members {
+		if supported(byName[k]) {
+			hasStatic = true
+			break
+		}
+	}
+	if !hasStatic {
 		for _, n := range f.Nodes {
 			if strings.Contains(name(n), "订阅") {
 				members = append(members, name(n))
